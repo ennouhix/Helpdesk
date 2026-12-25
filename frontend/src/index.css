@@ -1,0 +1,38 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  * { @apply border-zinc-200 dark:border-zinc-800; }
+  html { -webkit-font-smoothing: antialiased; }
+  body { @apply text-[14px] leading-relaxed; }
+  ::selection { @apply bg-brand-200 dark:bg-brand-800; }
+}
+
+@layer components {
+  .card { @apply rounded-xl border bg-white shadow-sm dark:bg-zinc-900; }
+  .input {
+    @apply w-full rounded-lg border bg-white px-3 py-2 text-sm text-zinc-900 placeholder-zinc-400 outline-none transition
+      focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 disabled:opacity-60
+      dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder-zinc-500;
+  }
+  .label { @apply mb-1.5 block text-xs font-medium text-zinc-600 dark:text-zinc-400; }
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium transition
+      focus:outline-none focus:ring-2 focus:ring-brand-500/30 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .btn-primary { @apply btn bg-brand-600 text-white shadow-sm hover:bg-brand-700; }
+  .btn-secondary { @apply btn border bg-white text-zinc-700 hover:bg-zinc-50 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800; }
+  .btn-ghost { @apply btn text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800; }
+  .btn-danger { @apply btn bg-red-600 text-white hover:bg-red-700; }
+  .btn-sm { @apply px-2.5 py-1.5 text-xs; }
+  .table-base { @apply w-full text-left text-sm; }
+  .table-base th { @apply border-b px-3 py-2.5 text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400; }
+  .table-base td { @apply border-b px-3 py-2.5 align-middle; }
+  .table-base tbody tr { @apply transition hover:bg-zinc-50 dark:hover:bg-zinc-800/50; }
+  .link { @apply font-medium text-brand-600 hover:underline dark:text-brand-400; }
+}
+
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { @apply rounded-full bg-zinc-300 dark:bg-zinc-700; }
+::-webkit-scrollbar-track { background: transparent; }
