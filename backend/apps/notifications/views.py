@@ -1,9 +1,11 @@
 from rest_framework import mixins, viewsets
 from rest_framework.decorators import action
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
-from apps.notifications.models import Notification
-from apps.notifications.serializers import NotificationSerializer
+from apps.notifications.models import Notification, NotificationPreference
+from apps.notifications.serializers import NotificationPreferenceSerializer, NotificationSerializer
 
 
 class NotificationViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.UpdateModelMixin, viewsets.GenericViewSet):
@@ -28,3 +30,21 @@ class NotificationViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixi
     @action(detail=False, methods=["get"], url_path="unread-count")
     def unread_count(self, request):
         return Response({"count": self.get_queryset().filter(is_read=False).count()})
+
+
+class NotificationPreferenceView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def _get_pref(self, user):
+        pref, _ = NotificationPreference.objects.get_or_create(user=user)
+        return pref
+
+    def get(self, request):
+        return Response(NotificationPreferenceSerializer(self._get_pref(request.user)).data)
+
+    def patch(self, request):
+        pref = self._get_pref(request.user)
+        serializer = NotificationPreferenceSerializer(pref, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data)

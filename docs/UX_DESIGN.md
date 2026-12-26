@@ -1,12 +1,13 @@
 # 5. Maquettes et parcours utilisateur
 
-## 5.1 Principes visuels
-- Palette neutre (slate/zinc) + un accent unique (indigo). Couleurs sémantiques réservées :
-  rouge = critique/retard, ambre = attente/haute, vert = résolu/conforme, bleu = en cours.
-- Typographie système (Inter fallback), hiérarchie claire : titre 20–24 px, corps 14 px.
-- Carte blanche (sombre en mode nuit), bordure `1px zinc-200`, rayon `10px`, ombre discrète.
-- Navigation latérale fixe 240 px, repliable sur mobile (drawer).
-- Barre supérieure : recherche globale, bouton « Nouveau ticket », notifications, thème, profil.
+## 5.1 Principes visuels — design system « Atelier »
+- Palette pétrole/teal : accent unique `brand` (`#1f7d78`, échelle 50→950), sidebar sombre `ink` (`#0d1f1e`), canvas chaud `#f4f4ef`, surfaces blanches (`paper`). Couleurs sémantiques réservées :
+  rouge = critique/retard, ambre = attente/pause, vert = résolu/conforme, bleu = en cours, violet = secondaire.
+- Typographie Inter (fallback système) : titres 20–22 px à tracking serré, corps 13–14 px, chiffres/n° de tickets en police mono.
+- Cartes `rounded-2xl` avec bordure fine, ombres discrètes (`xs`, `card`, `pop`), mode sombre assorti.
+- Navigation latérale sombre fixe avec sections, état actif marqué par une barre `brand`, carte utilisateur et déconnexion.
+- Barre supérieure collante et translucide : recherche globale (raccourci ⌘K), bouton « Nouveau ticket », notifications, thème, profil.
+- Composants du kit (`components/ui.tsx`) : badges à point coloré, boutons/inputs/chips, tabs segmentés, modales, états vides/erreur, squelettes, barres de progression, pagination.
 - États : squelettes de chargement, messages vides soignés, toasts d'erreur/succès.
 
 ## 5.2 Arborescence des pages

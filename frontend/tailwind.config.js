@@ -6,12 +6,39 @@ export default {
     extend: {
       fontFamily: {
         sans: ['Inter', 'ui-sans-serif', 'system-ui', '-apple-system', 'Segoe UI', 'Roboto', 'sans-serif'],
+        mono: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Consolas', 'monospace'],
       },
       colors: {
+        // Palette « Atelier » : pétrole profond, lisible et distinctif (inspiration Linear / Zendesk / Intercom)
         brand: {
-          50: '#eef2ff', 100: '#e0e7ff', 200: '#c7d2fe', 300: '#a5b4fc', 400: '#818cf8',
-          500: '#6366f1', 600: '#4f46e5', 700: '#4338ca', 800: '#3730a3', 900: '#312e81',
+          50: '#f1f9f8',
+          100: '#dff2f0',
+          200: '#bfe5e1',
+          300: '#91cfc9',
+          400: '#5cb2ac',
+          500: '#349791',
+          600: '#1f7d78',
+          700: '#1a6562',
+          800: '#19514f',
+          900: '#184442',
+          950: '#072827',
         },
+        ink: {
+          DEFAULT: '#0d1f1e',
+          800: '#122a28',
+          700: '#1b3a37',
+          600: '#2a514d',
+          500: '#3e6a66',
+          400: '#6b9692',
+          300: '#a3bfbc',
+        },
+        canvas: '#f4f4ef',
+        paper: '#fbfbf8',
+      },
+      boxShadow: {
+        xs: '0 1px 2px 0 rgb(16 24 40 / 0.04)',
+        card: '0 1px 2px rgb(16 24 40 / 0.04), 0 2px 6px -2px rgb(16 24 40 / 0.04)',
+        pop: '0 16px 40px -12px rgb(16 24 40 / 0.22), 0 4px 12px -4px rgb(16 24 40 / 0.08)',
       },
       keyframes: {
         'fade-in': { from: { opacity: '0', transform: 'translateY(4px)' }, to: { opacity: '1', transform: 'translateY(0)' } },

@@ -22,6 +22,10 @@ class TicketFilter(django_filters.FilterSet):
     unassigned = django_filters.BooleanFilter(method="filter_unassigned")
     mine = django_filters.BooleanFilter(method="filter_mine")
     exclude_merged = django_filters.BooleanFilter(method="filter_exclude_merged")
+    is_major = django_filters.BooleanFilter(field_name="is_major")
+    approval_status = django_filters.CharFilter(field_name="approval_status")
+    service = django_filters.NumberFilter(field_name="service_id")
+    pending_approval = django_filters.BooleanFilter(method="filter_pending_approval")
 
     class Meta:
         model = Ticket
@@ -40,14 +44,14 @@ class TicketFilter(django_filters.FilterSet):
             return qs.none()
 
     def filter_open(self, qs, name, value):
-        open_statuses = ["new", "open", "in_progress", "pending"]
+        open_statuses = ["new", "qualification", "open", "assigned", "in_progress", "pending"]
         return qs.filter(status__in=open_statuses) if value else qs.exclude(status__in=open_statuses)
 
     def filter_overdue(self, qs, name, value):
         now = timezone.now()
         cond = Q(resolution_breached=True) | Q(
             resolution_due_at__lt=now, resolved_at__isnull=True, resolution_breached=False,
-            status__in=["new", "open", "in_progress", "pending"],
+            status__in=["new", "qualification", "open", "assigned", "in_progress", "pending"],
         )
         return qs.filter(cond) if value else qs.exclude(cond)
 
@@ -65,6 +69,9 @@ class TicketFilter(django_filters.FilterSet):
         if value:
             return qs.filter(Q(assignee=user) | Q(requester=user))
         return qs
+
+    def filter_pending_approval(self, qs, name, value):
+        return qs.filter(approval_status="pending") if value else qs.exclude(approval_status="pending")
 
     def filter_exclude_merged(self, qs, name, value):
         return qs.filter(merged_into__isnull=True) if value else qs

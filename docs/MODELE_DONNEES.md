@@ -21,6 +21,9 @@ erDiagram
     TICKET ||--o{ CSAT : évalué
     TICKET }o--o| PROBLEM : "rattaché à"
     TICKET }o--o| CHANGE_REQUEST : "issu de"
+    SERVICE_CATEGORY ||--o{ SERVICE : regroupe
+    SERVICE ||--o{ SERVICE_FIELD : definit
+    SERVICE ||--o{ TICKET : "demande pour"
     TICKET }o--o{ ASSET : concerne
 
     SLA_POLICY ||--o{ TICKET : applique
@@ -39,6 +42,8 @@ erDiagram
     ASSET ||--o{ ASSET_ASSIGNMENT : affecté
     USER ||--o{ ASSET_ASSIGNMENT : détient
     ASSET ||--o{ ASSET_HISTORY : trace
+    ASSET ||--o{ ASSET_RELATION : "source de"
+    ASSET ||--o{ ASSET_RELATION : "cible de"
 
     USER ||--o{ NOTIFICATION : reçoit
     USER ||--o{ AUDIT_LOG : réalise
@@ -59,13 +64,17 @@ erDiagram
   status, requester(FK User), assignee(FK User), team(FK Team), problem(FK Problem), change(FK ChangeRequest),
   created_at, updated_at, first_response_at, resolved_at, closed_at,
   sla_policy(FK), response_due_at, resolution_due_at, sla_paused_at, sla_paused_seconds,
-  response_breached, resolution_breached, reopened_count, satisfaction_score, tags(JSON), source, merged_into(FK self).
+  response_breached, resolution_breached, reopened_count, satisfaction_score, tags(JSON), source, merged_into(FK self),
+  criticality(low/normal/high/critical), is_major, service(FK Service, null), service_data(JSON), approval_status(none/pending/approved/rejected),
+  approval_note, approved_by(FK User, null), approved_at.
 - **TicketComment** : ticket, author, body, is_internal, created_at.
 - **TicketAttachment** : ticket, comment(null), uploaded_by, file, filename, content_type, size, created_at.
 - **TicketHistory** : ticket, actor, action, field, old_value, new_value, created_at.
 - **TicketRelation** : from_ticket, to_ticket, relation_type(duplicate/related/blocked_by/blocks).
 - **CSAT** : ticket(1:1), user, score(1-5), comment, created_at.
 - **Ticket.assets** : M2M Asset.
+- **InboundEmailConfig** (singleton pk=1) : id, address, imap_host, imap_port, imap_user, imap_password, imap_ssl, imap_folder, polling_enabled, allowed_domains, webhook_token, last_polled_at, last_error, updated_at.
+- **InboundEmail** : id, message_id(unique, déduplication), sender, sender_name, recipient, subject, ticket(FK Ticket, null), action(ticket_created/comment_added/ignored/failed), detail, created_at.
 
 ### sla
 - **Calendar** : id, name, timezone, working_days(JSON), start_time, end_time, is_default.
@@ -90,12 +99,18 @@ erDiagram
 - **ArticleFeedback** : article, user, is_helpful, created_at (unique article+user).
 
 ### assets
-- **Asset** : id, asset_tag(unique), name, asset_type(computer/printer/server/network/software/other), manufacturer, model, serial_number(unique, null), status(in_use/in_stock/maintenance/retired/lost), location, assigned_to(FK User, null), department(FK, null), purchase_date, warranty_end, license_key, license_seats, license_expires, notes, created_at, updated_at.
+- **Asset** : id, asset_tag(unique), name, asset_type(computer/printer/server/network/software/other), manufacturer, model, serial_number(unique, null), status(in_use/in_stock/maintenance/retired/lost), criticality(low/normal/high/critical), vendor, location, assigned_to(FK User, null), department(FK, null), purchase_date, warranty_end, license_key, license_seats, license_expires, notes, retired_at, created_at, updated_at.
 - **AssetAssignment** : asset, user, assigned_at, unassigned_at, note.
 - **AssetHistory** : asset, actor, action, note, created_at.
+- **AssetRelation** : asset(source), related_asset(cible), relation_type(depends_on/runs_on/hosted_on/connects_to/backed_up_by), note, created_by, created_at (unique source+cible+type, pas d'auto-référence, pas de cycle).
+
+### catalog
+- **ServiceCategory** : id, name(unique), description, icon, order, is_active, created_at, updated_at.
+- **Service** : id, name(unique), slug(unique), category(FK ServiceCategory, null), description, instructions, icon, is_active, is_public, requires_approval, default_team(FK Team, null), default_category(FK Category, null), default_priority, estimated_delivery_days, order, created_at, updated_at.
+- **ServiceField** : service(FK Service), key, label, field_type(text/textarea/select/number/date/checkbox/email), required, options(JSON), placeholder, help_text, order (unique service+key).
 
 ### notifications / audit
-- **Notification** : id, user, title, message, kind(info/ticket/assignment/status/comment/sla/resolution), link, is_read, created_at.
+- **Notification** : id, user, title, message, kind(info/ticket/assignment/status/comment/sla/resolution/change/problem/approval/asset), link, is_read, created_at.
 - **AuditLog** : id, user, action, entity_type, entity_id, detail(JSON), ip, created_at.
 
 ## 4.3 Index

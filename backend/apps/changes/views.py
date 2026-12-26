@@ -63,15 +63,38 @@ class ChangeRequestViewSet(viewsets.ModelViewSet):
         missing = [f for f in REQUIRED_FOR_SUBMIT if not getattr(change, f)]
         if missing:
             raise ValidationError({"detail": f"Champs requis manquants : {', '.join(missing)}."})
-        approver_ids = request.data.get("approver_ids") or []
+        raw_approver_ids = request.data.get("approver_ids") or []
+        if not isinstance(raw_approver_ids, list):
+            raise ValidationError({"approver_ids": "Liste d'identifiants attendue."})
+        approver_ids = []
+        try:
+            for raw in raw_approver_ids:
+                uid = int(raw)
+                if uid not in approver_ids:
+                    approver_ids.append(uid)
+        except (TypeError, ValueError):
+            raise ValidationError({"approver_ids": "Identifiants d'approbateurs invalides."})
         if change.change_type == "standard":
             change.status = "approved"
             change.save(update_fields=["status", "updated_at"])
             return Response(ChangeRequestSerializer(change).data)
-        approvers = list(User.objects.filter(pk__in=approver_ids, is_active=True))
-        if not approvers:
-            # Candidats par défaut : responsables support et administrateurs ITSM
-            approvers = list(User.objects.filter(role__in=["support_manager", "itsm_admin"], is_active=True)[:3])
+        if request.user.id in approver_ids:
+            raise ValidationError({"approver_ids": "Le demandeur ne peut pas s'auto-approuver."})
+        if approver_ids:
+            candidates = list(User.objects.filter(pk__in=approver_ids, is_active=True))
+            by_id = {u.pk: u for u in candidates}
+            approvers = []
+            for uid in approver_ids:
+                user = by_id.get(uid)
+                if not user or not (user_has_perm(user, "change.approve") or user.role in ("support_manager", "itsm_admin", "admin")):
+                    raise ValidationError({"approver_ids": "Un ou plusieurs approbateurs sont invalides, inactifs ou ne peuvent pas approuver."})
+                approvers.append(user)
+        else:
+            # Candidats par défaut : responsables support et administrateurs ITSM, hors demandeur
+            approvers = list(
+                User.objects.filter(role__in=["support_manager", "itsm_admin", "admin"], is_active=True)
+                .exclude(pk=request.user.pk)[:3]
+            )
         if not approvers:
             raise ValidationError({"approver_ids": "Aucun approbateur disponible (désignez des approbateurs ou créez un responsable support)."})
         with transaction.atomic():
@@ -93,6 +116,8 @@ class ChangeRequestViewSet(viewsets.ModelViewSet):
             if not user_has_perm(request.user, "change.approve"):
                 raise PermissionDenied("Vous n'êtes pas approbateur de ce changement.")
             raise ValidationError({"detail": "Vous n'êtes pas désigné comme approbateur de ce changement."})
+        if approval.decision != "pending":
+            raise ValidationError({"detail": "Vous avez déjà statué sur ce changement."})
         decision = request.data.get("decision")
         if decision not in ("approved", "rejected"):
             raise ValidationError({"decision": "Décision invalide (approved/rejected)."})

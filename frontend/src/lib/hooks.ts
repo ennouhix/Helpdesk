@@ -39,3 +39,19 @@ export const useDepartments = () =>
     select: (d) => d.results || d,
     staleTime: 60000,
   })
+
+export const useServices = (params: Record<string, any> = {}) =>
+  useQuery({
+    queryKey: ['services', params],
+    queryFn: () => api<any>('/catalog/services/', { params: { page_size: 200, ...params } }),
+    select: (d) => d.results || d,
+    staleTime: 60000,
+  })
+
+export const useServiceCategories = () =>
+  useQuery({
+    queryKey: ['service-categories'],
+    queryFn: () => api<any>('/catalog/categories/', { params: { page_size: 200 } }),
+    select: (d) => d.results || d,
+    staleTime: 60000,
+  })

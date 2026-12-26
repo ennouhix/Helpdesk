@@ -36,13 +36,22 @@ class Ticket(models.Model):
     LEVEL_CHOICES = [("low", "Bas"), ("normal", "Normal"), ("high", "Élevé")]
     STATUS_CHOICES = [
         ("new", "Nouveau"),
+        ("qualification", "Qualification"),
         ("open", "Ouvert"),
+        ("assigned", "Assigné"),
         ("in_progress", "En cours"),
         ("pending", "En attente"),
         ("resolved", "Résolu"),
         ("closed", "Fermé"),
     ]
+    CRITICALITY_CHOICES = [("low", "Faible"), ("normal", "Modérée"), ("high", "Élevée"), ("critical", "Critique")]
     SOURCE_CHOICES = [("portal", "Portail"), ("agent", "Agent"), ("ai", "Assistant IA"), ("email", "Email")]
+    APPROVAL_STATUS_CHOICES = [
+        ("none", "Non requise"),
+        ("pending", "En attente d'approbation"),
+        ("approved", "Approuvée"),
+        ("rejected", "Refusée"),
+    ]
 
     number = models.CharField(max_length=20, unique=True, editable=False)
     title = models.CharField(max_length=240)
@@ -53,12 +62,20 @@ class Ticket(models.Model):
     priority = models.CharField(max_length=10, choices=PRIORITY_CHOICES, default="normal", db_index=True)
     urgency = models.CharField(max_length=10, choices=LEVEL_CHOICES, default="normal")
     impact = models.CharField(max_length=10, choices=LEVEL_CHOICES, default="normal")
+    criticality = models.CharField(max_length=10, choices=CRITICALITY_CHOICES, default="normal")
+    is_major = models.BooleanField(default=False, db_index=True, help_text="Incident majeur (escalade automatique).")
     status = models.CharField(max_length=14, choices=STATUS_CHOICES, default="new", db_index=True)
 
     requester = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="requested_tickets")
     assignee = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="assigned_tickets")
     team = models.ForeignKey("accounts.Team", on_delete=models.SET_NULL, null=True, blank=True, related_name="tickets")
     problem = models.ForeignKey("problems.Problem", on_delete=models.SET_NULL, null=True, blank=True, related_name="tickets")
+    service = models.ForeignKey("catalog.Service", on_delete=models.SET_NULL, null=True, blank=True, related_name="tickets")
+    service_data = models.JSONField(default=dict, blank=True, help_text="Réponses au formulaire dynamique du service.")
+    approval_status = models.CharField(max_length=10, choices=APPROVAL_STATUS_CHOICES, default="none", db_index=True)
+    approval_note = models.TextField(blank=True)
+    approved_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="approved_service_requests")
+    approved_at = models.DateTimeField(null=True, blank=True)
     change = models.ForeignKey("changes.ChangeRequest", on_delete=models.SET_NULL, null=True, blank=True, related_name="tickets")
     assets = models.ManyToManyField("assets.Asset", blank=True, related_name="tickets")
 
@@ -176,3 +193,81 @@ class CSAT(models.Model):
     score = models.PositiveSmallIntegerField()
     comment = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
+
+class InboundEmailConfig(models.Model):
+    """Configuration (singleton pk=1) de la boîte email entrante : création de tickets par email."""
+    address = models.EmailField(default="support@helpdesk.local", help_text="Adresse de réception (ex. support@helpdesk.com).")
+    imap_host = models.CharField(max_length=255, blank=True)
+    imap_port = models.PositiveIntegerField(default=993)
+    imap_user = models.CharField(max_length=255, blank=True)
+    imap_password = models.CharField(max_length=255, blank=True)
+    imap_ssl = models.BooleanField(default=True)
+    imap_folder = models.CharField(max_length=120, default="INBOX")
+    polling_enabled = models.BooleanField(default=True)
+    allowed_domains = models.CharField(max_length=500, blank=True, help_text="Domaines autorisés séparés par des virgules (vide = tous).")
+    webhook_token = models.CharField(max_length=64, blank=True)
+    last_polled_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.TextField(blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Configuration email entrant"
+        verbose_name_plural = "Configuration email entrant"
+
+    @classmethod
+    def load(cls):
+        """Retourne la configuration unique, initialisée depuis l'environnement au premier accès."""
+        import secrets
+
+        from django.conf import settings
+
+        obj = cls.objects.filter(pk=1).first()
+        if obj is None:
+            domains = getattr(settings, "INBOUND_EMAIL_ALLOWED_DOMAINS", []) or []
+            if isinstance(domains, str):
+                domains = [d.strip() for d in domains.split(",") if d.strip()]
+            obj = cls.objects.create(
+                pk=1,
+                address=getattr(settings, "INBOUND_EMAIL_ADDRESS", "support@helpdesk.local"),
+                imap_host=getattr(settings, "INBOUND_EMAIL_IMAP_HOST", ""),
+                imap_port=int(getattr(settings, "INBOUND_EMAIL_IMAP_PORT", 993) or 993),
+                imap_user=getattr(settings, "INBOUND_EMAIL_IMAP_USER", ""),
+                imap_password=getattr(settings, "INBOUND_EMAIL_IMAP_PASSWORD", ""),
+                imap_ssl=bool(getattr(settings, "INBOUND_EMAIL_IMAP_SSL", True)),
+                imap_folder=getattr(settings, "INBOUND_EMAIL_IMAP_FOLDER", "INBOX") or "INBOX",
+                polling_enabled=bool(getattr(settings, "INBOUND_EMAIL_POLLING_ENABLED", True)),
+                allowed_domains=",".join(domains),
+                webhook_token=getattr(settings, "INBOUND_EMAIL_TOKEN", "") or secrets.token_urlsafe(32),
+            )
+        elif not obj.webhook_token:
+            obj.webhook_token = getattr(settings, "INBOUND_EMAIL_TOKEN", "") or secrets.token_urlsafe(32)
+            obj.save(update_fields=["webhook_token"])
+        return obj
+
+    def __str__(self):
+        return f"Email entrant <{self.address}>"
+
+
+class InboundEmail(models.Model):
+    """Journal des emails entrants traités (déduplication par Message-ID et traçabilité)."""
+    ACTION_CHOICES = [
+        ("ticket_created", "Ticket créé"),
+        ("comment_added", "Commentaire ajouté"),
+        ("ignored", "Ignoré"),
+        ("failed", "Échec"),
+    ]
+    message_id = models.CharField(max_length=255, unique=True)
+    sender = models.CharField(max_length=255)
+    sender_name = models.CharField(max_length=255, blank=True)
+    recipient = models.CharField(max_length=255, blank=True)
+    subject = models.CharField(max_length=500, blank=True)
+    ticket = models.ForeignKey(Ticket, on_delete=models.SET_NULL, null=True, blank=True, related_name="inbound_emails")
+    action = models.CharField(max_length=20, choices=ACTION_CHOICES, default="ignored")
+    detail = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.sender} — {self.subject[:60]} ({self.get_action_display()})"

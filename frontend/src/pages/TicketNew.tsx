@@ -4,7 +4,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { AlertTriangle, ArrowLeft, Bot, Check, FileUp, Lightbulb, Paperclip, Sparkles, Ticket, X } from 'lucide-react'
 import { api } from '../lib/api'
 import { useAuth } from '../lib/auth'
-import { useAgents, useCategories, useTeams } from '../lib/hooks'
+import { useAgents, useCategories, useServices, useTeams } from '../lib/hooks'
 import { useToast } from '../lib/toast'
 import { Field, LoadingBlock, PageHeader, PriorityBadge } from '../components/ui'
 import { PRIORITY_LABELS, TYPE_LABELS } from '../lib/utils'
@@ -18,6 +18,7 @@ export default function TicketNew() {
   const categories = useCategories()
   const teams = useTeams()
   const agents = useAgents()
+  const services = useServices()
 
   const [type, setType] = useState(sp.get('type') || 'incident')
   const [title, setTitle] = useState('')
@@ -36,6 +37,9 @@ export default function TicketNew() {
   const [suggestion, setSuggestion] = useState<any>(null)
   const [suggesting, setSuggesting] = useState(false)
   const [similar, setSimilar] = useState<any[]>([])
+  const [serviceId, setServiceId] = useState('')
+  const [serviceData, setServiceData] = useState<Record<string, any>>({})
+  const selectedService = (services.data || []).find((s: any) => String(s.id) === serviceId)
 
   const roots = (categories.data || []).filter((c: any) => !c.parent)
   const children = (categories.data || []).filter((c: any) => String(c.parent) === String(category))
@@ -94,6 +98,11 @@ export default function TicketNew() {
         urgency, impact,
         tags: tags.split(',').map((t) => t.trim()).filter(Boolean),
       }
+      if (serviceId) {
+        payload.type = 'request'
+        payload.service = Number(serviceId)
+        payload.service_data = serviceData
+      }
       if (isAgent) {
         if (priority) payload.priority = priority
         if (requesterId) payload.requester_id = Number(requesterId)
@@ -150,7 +159,7 @@ export default function TicketNew() {
                   <button
                     type="button"
                     key={t}
-                    onClick={() => setType(t)}
+                    onClick={() => { setType(t); if (t !== 'request') { setServiceId(''); setServiceData({}) } }}
                     className={`flex items-center gap-2.5 rounded-xl border p-3 text-left transition ${type === t ? 'border-brand-500 bg-brand-50/60 ring-1 ring-brand-500/30 dark:bg-brand-950/40' : 'hover:bg-zinc-50 dark:hover:bg-zinc-800'}`}
                   >
                     {t === 'incident' ? <AlertTriangle className="h-5 w-5 text-red-500" /> : <Ticket className="h-5 w-5 text-sky-500" />}
@@ -166,12 +175,67 @@ export default function TicketNew() {
               <Field label="Type de ticket" required>
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                   {Object.entries(TYPE_LABELS).map(([v, l]) => (
-                    <button type="button" key={v} onClick={() => setType(v)} className={`rounded-lg border px-2 py-2 text-sm font-medium transition ${type === v ? 'border-brand-500 bg-brand-50 text-brand-700 dark:bg-brand-950 dark:text-brand-300' : 'hover:bg-zinc-50 dark:hover:bg-zinc-800'}`}>
+                    <button type="button" key={v} onClick={() => { setType(v); if (v !== 'request') { setServiceId(''); setServiceData({}) } }} className={`rounded-lg border px-2 py-2 text-sm font-medium transition ${type === v ? 'border-brand-500 bg-brand-50 text-brand-700 dark:bg-brand-950 dark:text-brand-300' : 'hover:bg-zinc-50 dark:hover:bg-zinc-800'}`}>
                       {l}
                     </button>
                   ))}
                 </div>
               </Field>
+            )}
+
+            {type === 'request' && (
+              <div className="rounded-xl border bg-zinc-50/60 p-3.5 dark:bg-zinc-800/30">
+                <Field label="Service du catalogue" hint="Sélectionnez un service pour utiliser son formulaire dédié (modèle de demande).">
+                  <select
+                    className="input"
+                    value={serviceId}
+                    onChange={(e) => {
+                      const id = e.target.value
+                      setServiceId(id)
+                      setServiceData({})
+                      const svc = (services.data || []).find((x: any) => String(x.id) === id)
+                      if (svc && !title.trim()) setTitle(svc.name)
+                    }}
+                  >
+                    <option value="">— Demande libre (sans modèle) —</option>
+                    {(services.data || []).filter((s: any) => s.is_active).map((s: any) => (
+                      <option key={s.id} value={s.id}>{s.name}{s.category_name ? ` · ${s.category_name}` : ''}</option>
+                    ))}
+                  </select>
+                </Field>
+                {selectedService && (
+                  <div className="mt-3 space-y-3">
+                    {selectedService.description && <p className="text-xs text-zinc-600 dark:text-zinc-300">{selectedService.description}</p>}
+                    {selectedService.instructions && <p className="rounded-lg border border-dashed px-3 py-2 text-xs text-zinc-500"><strong>À préparer :</strong> {selectedService.instructions}</p>}
+                    {selectedService.requires_approval && <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">Cette demande nécessite une validation avant traitement.</p>}
+                    {(selectedService.fields || []).map((f: any) => (
+                      <Field key={f.key} label={f.label} required={f.required} hint={f.help_text || undefined}>
+                        {f.field_type === 'textarea' ? (
+                          <textarea className="input min-h-[70px]" value={serviceData[f.key] || ''} onChange={(e) => setServiceData((v) => ({ ...v, [f.key]: e.target.value }))} placeholder={f.placeholder || undefined} required={f.required} />
+                        ) : f.field_type === 'select' ? (
+                          <select className="input" value={serviceData[f.key] || ''} onChange={(e) => setServiceData((v) => ({ ...v, [f.key]: e.target.value }))} required={f.required}>
+                            <option value="">— Sélectionner —</option>
+                            {(f.options || []).map((o: string) => <option key={o} value={o}>{o}</option>)}
+                          </select>
+                        ) : f.field_type === 'checkbox' ? (
+                          <label className="flex cursor-pointer items-center gap-2 text-sm">
+                            <input type="checkbox" className="h-4 w-4 rounded border-zinc-300 text-brand-600" checked={!!serviceData[f.key]} onChange={(e) => setServiceData((v) => ({ ...v, [f.key]: e.target.checked }))} /> Oui
+                          </label>
+                        ) : (
+                          <input
+                            className="input"
+                            type={f.field_type === 'number' ? 'number' : f.field_type === 'date' ? 'date' : f.field_type === 'email' ? 'email' : 'text'}
+                            value={serviceData[f.key] ?? ''}
+                            onChange={(e) => setServiceData((v) => ({ ...v, [f.key]: e.target.value }))}
+                            placeholder={f.placeholder || undefined}
+                            required={f.required}
+                          />
+                        )}
+                      </Field>
+                    ))}
+                  </div>
+                )}
+              </div>
             )}
 
             <Field label="Titre" required>

@@ -28,7 +28,7 @@ ALL_ROLES = {choice[0] for choice in ROLE_CHOICES}
 _AGENT_TICKET_PERMS = {
     "ticket.view_all", "ticket.create", "ticket.edit", "ticket.assign", "ticket.merge",
     "ticket.comment", "ticket.transition", "ticket.attach", "ticket.use_ai", "kb.view",
-    "asset.view", "notification.use", "report.view",
+    "asset.view", "notification.use", "report.view", "catalog.view",
 }
 
 ROLE_PERMISSIONS = {
@@ -40,6 +40,7 @@ ROLE_PERMISSIONS = {
         "asset.view", "asset.manage", "sla.manage", "team.manage", "user.manage", "category.manage",
         "report.view", "audit.view", "ai.use", "settings.manage", "notification.use",
         "calendar.manage", "cab.manage", "asset.assign",
+        "catalog.view", "catalog.manage", "service.approve",
     },
     SUPPORT_MANAGER: {
         "ticket.view_all", "ticket.create", "ticket.edit", "ticket.assign", "ticket.merge",
@@ -48,17 +49,18 @@ ROLE_PERMISSIONS = {
         "asset.view", "asset.manage", "asset.assign", "team.manage", "agent.manage",
         "report.view", "audit.view", "ai.use", "notification.use", "settings.manage",
         "calendar.manage", "cab.manage", "category.manage",
+        "catalog.view", "catalog.manage", "service.approve",
     },
     AGENT_L1: _AGENT_TICKET_PERMS | {"agent.manage"},
     AGENT_L2: _AGENT_TICKET_PERMS | {"problem.manage", "kb.manage", "change.manage", "asset.manage", "asset.assign", "calendar.manage"},
     AGENT_L3: _AGENT_TICKET_PERMS | {"problem.manage", "kb.manage", "change.manage", "change.approve", "asset.manage", "asset.assign", "calendar.manage", "cab.manage"},
     REQUESTER: {
         "ticket.view_own", "ticket.create", "ticket.comment", "ticket.attach", "ticket.reopen",
-        "ticket.rate", "kb.view", "notification.use", "portal.use",
+        "ticket.rate", "kb.view", "notification.use", "portal.use", "catalog.view",
     },
     AUDITOR: {
         "ticket.view_all", "kb.view", "asset.view", "report.view", "audit.view", "notification.use",
-        "change.view", "problem.view",
+        "change.view", "problem.view", "catalog.view",
     },
 }
 

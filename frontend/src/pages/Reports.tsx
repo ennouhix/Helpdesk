@@ -5,22 +5,25 @@ import {
 } from 'recharts'
 import { Download, FileSpreadsheet, FileText, RefreshCw } from 'lucide-react'
 import { api, downloadFile } from '../lib/api'
-import { useCategories, useTeams } from '../lib/hooks'
+import { useAgents, useCategories, useTeams } from '../lib/hooks'
 import { useToast } from '../lib/toast'
 import { ErrorState, LoadingBlock, PageHeader, StatCard } from '../components/ui'
 import { PRIORITY_LABELS, STATUS_LABELS, TYPE_LABELS } from '../lib/utils'
 
 const tooltipStyle = { backgroundColor: 'rgba(24,24,27,0.92)', border: 'none', borderRadius: 8, color: '#fff', fontSize: 12 }
-const PIE_COLORS = ['#6366f1', '#0ea5e9', '#10b981', '#f59e0b', '#ef4444', '#a855f7', '#14b8a6', '#f97316']
+const BRAND = '#1f7d78'
+const PIE_COLORS = [BRAND, '#0ea5e9', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#14b8a6', '#f97316']
 
 export default function Reports() {
   const toast = useToast()
   const teams = useTeams()
   const categories = useCategories()
+  const agents = useAgents()
   const [period, setPeriod] = useState('30d')
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
   const [team, setTeam] = useState('')
+  const [agent, setAgent] = useState('')
   const [priority, setPriority] = useState('')
   const [category, setCategory] = useState('')
   const [type, setType] = useState('')
@@ -29,7 +32,7 @@ export default function Reports() {
   const params: any = {
     period: dateFrom || dateTo ? undefined : period,
     date_from: dateFrom || undefined, date_to: dateTo || undefined,
-    team: team || undefined, priority: priority || undefined, category: category || undefined, type: type || undefined,
+    team: team || undefined, agent: agent || undefined, priority: priority || undefined, category: category || undefined, type: type || undefined,
   }
   const { data, isLoading, isError, refetch, isFetching } = useQuery({
     queryKey: ['reports', params],
@@ -87,6 +90,13 @@ export default function Reports() {
           </select>
         </div>
         <div>
+          <span className="label">Agent</span>
+          <select className="input h-9 w-44" value={agent} onChange={(e) => setAgent(e.target.value)}>
+            <option value="">Tous</option>
+            {(agents.data || []).map((a: any) => <option key={a.id} value={a.id}>{a.name}</option>)}
+          </select>
+        </div>
+        <div>
           <span className="label">Priorité</span>
           <select className="input h-9 w-32" value={priority} onChange={(e) => setPriority(e.target.value)}>
             <option value="">Toutes</option>
@@ -107,7 +117,7 @@ export default function Reports() {
             {Object.entries(TYPE_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
           </select>
         </div>
-        <button className="btn-ghost btn-sm mb-0.5" onClick={() => { setPeriod('30d'); setDateFrom(''); setDateTo(''); setTeam(''); setPriority(''); setCategory(''); setType('') }}>Réinitialiser</button>
+        <button className="btn-ghost btn-sm mb-0.5" onClick={() => { setPeriod('30d'); setDateFrom(''); setDateTo(''); setTeam(''); setAgent(''); setPriority(''); setCategory(''); setType('') }}>Réinitialiser</button>
       </div>
 
       {isLoading && <LoadingBlock />}
@@ -136,7 +146,7 @@ export default function Reports() {
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart data={c.trend} margin={{ top: 6, right: 8, left: -18, bottom: 0 }}>
                   <defs>
-                    <linearGradient id="rc" x1="0" y1="0" x2="0" y2="1"><stop offset="5%" stopColor="#6366f1" stopOpacity={0.35} /><stop offset="95%" stopColor="#6366f1" stopOpacity={0} /></linearGradient>
+                    <linearGradient id="rc" x1="0" y1="0" x2="0" y2="1"><stop offset="5%" stopColor={BRAND} stopOpacity={0.35} /><stop offset="95%" stopColor={BRAND} stopOpacity={0} /></linearGradient>
                     <linearGradient id="rr" x1="0" y1="0" x2="0" y2="1"><stop offset="5%" stopColor="#10b981" stopOpacity={0.3} /><stop offset="95%" stopColor="#10b981" stopOpacity={0} /></linearGradient>
                   </defs>
                   <CartesianGrid strokeDasharray="3 3" stroke="currentColor" className="text-zinc-200 dark:text-zinc-800" vertical={false} />
@@ -144,7 +154,7 @@ export default function Reports() {
                   <YAxis allowDecimals={false} tick={{ fontSize: 11 }} stroke="currentColor" className="text-zinc-400" />
                   <Tooltip contentStyle={tooltipStyle} />
                   <Legend wrapperStyle={{ fontSize: 12 }} />
-                  <Area type="monotone" dataKey="created" name="Créés" stroke="#6366f1" strokeWidth={2} fill="url(#rc)" />
+                  <Area type="monotone" dataKey="created" name="Créés" stroke={BRAND} strokeWidth={2} fill="url(#rc)" />
                   <Area type="monotone" dataKey="resolved" name="Résolus" stroke="#10b981" strokeWidth={2} fill="url(#rr)" />
                 </AreaChart>
               </ResponsiveContainer>
@@ -161,7 +171,7 @@ export default function Reports() {
                     <XAxis type="number" allowDecimals={false} tick={{ fontSize: 11 }} stroke="currentColor" className="text-zinc-400" />
                     <YAxis type="category" dataKey="category" width={110} tick={{ fontSize: 11 }} stroke="currentColor" className="text-zinc-400" />
                     <Tooltip contentStyle={tooltipStyle} />
-                    <Bar dataKey="count" name="Tickets" fill="#6366f1" radius={[0, 4, 4, 0]} barSize={16} />
+                    <Bar dataKey="count" name="Tickets" fill={BRAND} radius={[0, 4, 4, 0]} barSize={16} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
@@ -236,7 +246,7 @@ export default function Reports() {
                     <YAxis allowDecimals={false} tick={{ fontSize: 11 }} stroke="currentColor" className="text-zinc-400" />
                     <Tooltip contentStyle={tooltipStyle} />
                     <Legend wrapperStyle={{ fontSize: 12 }} />
-                    <Bar dataKey="open" name="Ouverts" stackId="a" fill="#6366f1" />
+                    <Bar dataKey="open" name="Ouverts" stackId="a" fill={BRAND} />
                     <Bar dataKey="resolved" name="Résolus" stackId="b" fill="#10b981" />
                     <Bar dataKey="overdue" name="En retard" stackId="c" fill="#ef4444" radius={[4, 4, 0, 0]} />
                   </BarChart>
@@ -253,7 +263,7 @@ export default function Reports() {
                     <YAxis allowDecimals={false} tick={{ fontSize: 11 }} stroke="currentColor" className="text-zinc-400" />
                     <Tooltip contentStyle={tooltipStyle} />
                     <Legend wrapperStyle={{ fontSize: 12 }} />
-                    <Bar dataKey="open" name="Ouverts" fill="#6366f1" radius={[4, 4, 0, 0]} barSize={12} />
+                    <Bar dataKey="open" name="Ouverts" fill={BRAND} radius={[4, 4, 0, 0]} barSize={12} />
                     <Bar dataKey="resolved" name="Résolus" fill="#10b981" radius={[4, 4, 0, 0]} barSize={12} />
                   </BarChart>
                 </ResponsiveContainer>

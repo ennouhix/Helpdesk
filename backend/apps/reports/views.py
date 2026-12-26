@@ -1,10 +1,13 @@
 import csv
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 
-from django.db.models import Avg, Count, Q
+from django.db.models import Avg, Count, DurationField, ExpressionWrapper, F, Q
+from django.db.models.functions import TruncDate
 from django.http import HttpResponse
 from django.utils import timezone
+from django.utils.dateparse import parse_date, parse_datetime
 from rest_framework.decorators import api_view, permission_classes
+from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
 from apps.accounts.models import Team
@@ -15,103 +18,165 @@ from apps.knowledge.models import Article
 from apps.problems.models import Problem
 from apps.tickets.models import CSAT, Ticket
 
-OPEN_STATUSES = ["new", "open", "in_progress", "pending"]
+OPEN_STATUSES = ["new", "qualification", "open", "assigned", "in_progress", "pending"]
 RESOLVED_STATUSES = ["resolved", "closed"]
+PERIOD_DAYS = {"7d": 7, "30d": 30, "90d": 90, "365d": 365}
+
+
+def _parse_date_param(value, *, end_of_day=False):
+    """Parse une date (AAAA-MM-JJ) ou un datetime ISO en datetime aware."""
+    if value in (None, ""):
+        return None
+    raw = str(value).strip()
+    dt = parse_datetime(raw)
+    if dt is None:
+        d = parse_date(raw)
+        if d is None:
+            raise ValidationError({"date": f"Date invalide : « {value} » (format attendu AAAA-MM-JJ ou ISO 8601)."})
+        dt = datetime.combine(d, time.min)
+    if timezone.is_naive(dt):
+        dt = timezone.make_aware(dt, timezone.get_current_timezone())
+    if end_of_day and dt.hour == 0 and dt.minute == 0 and dt.second == 0:
+        # Une date de fin sans heure est inclusive (ex. 2026-01-31 couvre tout le 31).
+        dt = dt + timedelta(days=1)
+    return dt
+
+
+def _int_param(params, key):
+    val = params.get(key)
+    if val in (None, ""):
+        return None
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        raise ValidationError({key: "Identifiant invalide."})
 
 
 def _parse_filters(request):
+    """Applique les filtres période / équipe / agent / priorité / catégorie / type.
+
+    Retourne (queryset, params, date_from, date_to).
+    """
     params = request.query_params
     now = timezone.now()
     qs = Ticket.objects.all()
     period = params.get("period", "30d")
-    date_from = params.get("date_from")
-    date_to = params.get("date_to")
-    try:
-        if date_from:
-            d = timezone.datetime.fromisoformat(date_from)
-            qs = qs.filter(created_at__gte=d)
-        if date_to:
-            d = timezone.datetime.fromisoformat(date_to)
-            if d.hour == 0 and d.minute == 0:
-                d = d + timedelta(days=1)
-            qs = qs.filter(created_at__lt=d)
-        if not date_from and not date_to and period != "all":
-            days = {"7d": 7, "30d": 30, "90d": 90, "365d": 365}.get(period, 30)
-            qs = qs.filter(created_at__gte=now - timedelta(days=days))
-    except ValueError:
-        pass
-    if params.get("team"):
-        qs = qs.filter(team_id=params["team"])
+    date_from = _parse_date_param(params.get("date_from"))
+    date_to = _parse_date_param(params.get("date_to"), end_of_day=True)
+    if date_from:
+        qs = qs.filter(created_at__gte=date_from)
+    if date_to:
+        qs = qs.filter(created_at__lt=date_to)
+    if not date_from and not date_to and period != "all":
+        if period not in PERIOD_DAYS:
+            raise ValidationError({"period": "Période invalide (7d, 30d, 90d, 365d ou all)."})
+        qs = qs.filter(created_at__gte=now - timedelta(days=PERIOD_DAYS[period]))
+    team_id = _int_param(params, "team")
+    if team_id is not None:
+        qs = qs.filter(team_id=team_id)
+    agent_id = _int_param(params, "agent")
+    if agent_id is not None:
+        qs = qs.filter(assignee_id=agent_id)
     if params.get("priority"):
         qs = qs.filter(priority=params["priority"])
-    if params.get("category"):
-        qs = qs.filter(Q(category_id=params["category"]) | Q(category__parent_id=params["category"]))
+    category_id = _int_param(params, "category")
+    if category_id is not None:
+        qs = qs.filter(Q(category_id=category_id) | Q(category__parent_id=category_id))
+    department_id = _int_param(params, "department")
+    if department_id is not None:
+        qs = qs.filter(requester__department_id=department_id)
     if params.get("type"):
         qs = qs.filter(type=params["type"])
-    return qs, params
+    return qs, params, date_from, date_to
+
+
+def _chart_counts(qs, field):
+    return {
+        row[field]: row["c"]
+        for row in qs.values(field).annotate(c=Count("id")).order_by()
+    }
 
 
 def compute_dashboard(request):
-    qs, params = _parse_filters(request)
+    qs, params, date_from, date_to = _parse_filters(request)
     now = timezone.now()
-    total = qs.count()
-    by_status = {row["status"]: row["c"] for row in qs.values("status").annotate(c=Count("id"))}
-    by_priority = {row["priority"]: row["c"] for row in qs.values("priority").annotate(c=Count("id"))}
-    by_type = {row["type"]: row["c"] for row in qs.values("type").annotate(c=Count("id"))}
+    today = timezone.localdate(now)
 
-    open_qs = qs.filter(status__in=OPEN_STATUSES)
-    resolved_qs = qs.filter(status__in=RESOLVED_STATUSES)
-    resolved_count = resolved_qs.count()
-
-    overdue_qs = qs.filter(
-        Q(resolution_breached=True)
-        | Q(resolution_due_at__lt=now, resolved_at__isnull=True, status__in=OPEN_STATUSES)
+    open_q = Q(status__in=OPEN_STATUSES)
+    overdue_q = Q(resolution_breached=True) | Q(
+        resolution_due_at__lt=now, resolved_at__isnull=True, status__in=OPEN_STATUSES
     )
-    sla_scope = resolved_qs.filter(sla_policy__isnull=False)
-    sla_scope_count = sla_scope.count()
-    sla_met = sla_scope.filter(resolution_breached=False).count()
-    sla_compliance = round(sla_met * 100 / sla_scope_count, 1) if sla_scope_count else None
 
-    response_scope = qs.filter(first_response_at__isnull=False)
-    avg_response_minutes = None
-    if response_scope.exists():
-        resp_times = [
-            (t.first_response_at - t.created_at).total_seconds() / 60.0
-            for t in response_scope.only("created_at", "first_response_at")
-        ]
-        if resp_times:
-            avg_response_minutes = round(sum(resp_times) / len(resp_times), 1)
+    agg = qs.aggregate(
+        total=Count("id"),
+        open=Count("id", filter=open_q),
+        new=Count("id", filter=Q(status="new")),
+        in_progress=Count("id", filter=Q(status="in_progress")),
+        pending=Count("id", filter=Q(status="pending")),
+        resolved=Count("id", filter=Q(status="resolved")),
+        closed=Count("id", filter=Q(status="closed")),
+        critical_open=Count("id", filter=Q(status__in=OPEN_STATUSES, priority="critical")),
+        critical=Count("id", filter=Q(priority="critical")),
+        overdue=Count("id", filter=overdue_q),
+        sla_breached_total=Count("id", filter=Q(resolution_breached=True) | Q(response_breached=True)),
+        resolved_count=Count("id", filter=Q(status__in=RESOLVED_STATUSES)),
+        sla_scope_count=Count("id", filter=Q(status__in=RESOLVED_STATUSES, sla_policy__isnull=False)),
+        sla_met=Count(
+            "id", filter=Q(status__in=RESOLVED_STATUSES, sla_policy__isnull=False, resolution_breached=False)
+        ),
+        reopened=Count("id", filter=Q(reopened_count__gt=0)),
+    )
+    total = agg["total"]
+    resolved_count = agg["resolved_count"]
+    sla_scope_count = agg["sla_scope_count"]
+    sla_compliance = round(agg["sla_met"] * 100 / sla_scope_count, 1) if sla_scope_count else None
 
-    res_times = [
-        (t.resolved_at - t.created_at).total_seconds() / 3600.0
-        for t in resolved_qs.filter(resolved_at__isnull=False).only("created_at", "resolved_at")
-    ]
-    avg_resolution_hours = round(sum(res_times) / len(res_times), 1) if res_times else None
+    response_avg = qs.filter(first_response_at__isnull=False).aggregate(
+        avg=Avg(ExpressionWrapper(F("first_response_at") - F("created_at"), output_field=DurationField()))
+    )["avg"]
+    avg_response_minutes = round(response_avg.total_seconds() / 60.0, 1) if response_avg else None
 
-    reopened = qs.filter(reopened_count__gt=0).count()
+    resolution_avg = qs.filter(status__in=RESOLVED_STATUSES, resolved_at__isnull=False).aggregate(
+        avg=Avg(ExpressionWrapper(F("resolved_at") - F("created_at"), output_field=DurationField()))
+    )["avg"]
+    avg_resolution_hours = round(resolution_avg.total_seconds() / 3600.0, 1) if resolution_avg else None
+
+    reopened = agg["reopened"]
     reopen_rate = round(reopened * 100 / resolved_count, 1) if resolved_count else 0.0
+    resolution_rate = round(resolved_count * 100 / total, 1) if total else 0.0
+    fcr_count = qs.filter(
+        status__in=RESOLVED_STATUSES,
+        resolved_at__isnull=False,
+        reopened_count=0,
+        resolved_at__lte=F("created_at") + timedelta(hours=24),
+    ).count()
+    fcr_rate = round(fcr_count * 100 / resolved_count, 1) if resolved_count else 0.0
 
-    csat_qs = CSAT.objects.filter(ticket__in=qs)
-    csat_avg = csat_qs.aggregate(a=Avg("score"))["a"]
-    csat_avg = round(csat_avg, 2) if csat_avg is not None else None
-    csat_count = csat_qs.count()
+    csat_agg = CSAT.objects.filter(ticket__in=qs).aggregate(avg=Avg("score"), count=Count("id"))
+    csat_avg = round(csat_agg["avg"], 2) if csat_agg["avg"] is not None else None
+    csat_count = csat_agg["count"]
     csat_rate = round(csat_count * 100 / resolved_count, 1) if resolved_count else 0.0
 
-    resolution_rate = round(resolved_count * 100 / total, 1) if total else 0.0
+    by_status = _chart_counts(qs, "status")
+    by_priority = _chart_counts(qs, "priority")
+    by_type = _chart_counts(qs, "type")
 
     kpis = {
         "total": total,
-        "open": open_qs.count(),
-        "new": by_status.get("new", 0),
-        "in_progress": by_status.get("in_progress", 0),
-        "pending": by_status.get("pending", 0),
-        "resolved": by_status.get("resolved", 0),
-        "closed": by_status.get("closed", 0),
-        "critical_open": open_qs.filter(priority="critical").count(),
-        "critical": by_priority.get("critical", 0),
-        "overdue": overdue_qs.count(),
-        "sla_breached_total": qs.filter(Q(resolution_breached=True) | Q(response_breached=True)).count(),
+        "open": agg["open"],
+        "new": agg["new"],
+        "in_progress": agg["in_progress"],
+        "pending": agg["pending"],
+        "resolved": agg["resolved"],
+        "closed": agg["closed"],
+        "critical_open": agg["critical_open"],
+        "critical": agg["critical"],
+        "overdue": agg["overdue"],
+        "sla_breached_total": agg["sla_breached_total"],
+        "backlog": agg["open"],
         "resolution_rate": resolution_rate,
+        "fcr_count": fcr_count,
+        "fcr_rate": fcr_rate,
         "sla_compliance": sla_compliance,
         "first_response_avg_minutes": avg_response_minutes,
         "resolution_avg_hours": avg_resolution_hours,
@@ -121,22 +186,46 @@ def compute_dashboard(request):
         "csat_rate": csat_rate,
     }
 
-    # Séries temporelles (par jour)
+    # --- Tendance journalière (bornée à 366 jours) ---
     period = params.get("period", "30d")
-    days_span = {"7d": 7, "30d": 30, "90d": 90}.get(period, 30)
-    start = (now - timedelta(days=days_span - 1)).replace(hour=0, minute=0, second=0, microsecond=0)
-    trend_qs = qs.filter(created_at__gte=start)
-    created_by_day = {}
-    for t in trend_qs.only("created_at"):
-        key = t.created_at.strftime("%Y-%m-%d")
-        created_by_day[key] = created_by_day.get(key, 0) + 1
-    resolved_by_day = {}
-    for t in trend_qs.filter(resolved_at__isnull=False).only("resolved_at"):
-        key = t.resolved_at.strftime("%Y-%m-%d")
-        resolved_by_day[key] = resolved_by_day.get(key, 0) + 1
+    if date_from or date_to:
+        start_date = timezone.localtime(date_from).date() if date_from else today - timedelta(days=29)
+        end_date = (timezone.localtime(date_to).date() - timedelta(days=1)) if date_to else today
+    elif period == "all":
+        earliest = qs.order_by("created_at").values_list("created_at", flat=True).first()
+        start_date = timezone.localtime(earliest).date() if earliest else today - timedelta(days=29)
+        end_date = today
+    else:
+        days_span = PERIOD_DAYS.get(period, 30)
+        end_date = today
+        start_date = today - timedelta(days=days_span - 1)
+    if start_date > end_date:
+        start_date = end_date
+    if (end_date - start_date).days > 365:
+        start_date = end_date - timedelta(days=365)
+    span_days = (end_date - start_date).days + 1
+    tz = timezone.get_current_timezone()
+    start_dt = timezone.make_aware(datetime.combine(start_date, time.min), tz)
+    end_dt = timezone.make_aware(datetime.combine(end_date + timedelta(days=1), time.min), tz)
+
+    trend_qs = qs.filter(created_at__gte=start_dt, created_at__lt=end_dt)
+    created_by_day = {
+        row["day"].isoformat(): row["c"]
+        for row in trend_qs.annotate(day=TruncDate("created_at")).values("day").annotate(c=Count("id")).order_by()
+        if row["day"]
+    }
+    resolved_by_day = {
+        row["day"].isoformat(): row["c"]
+        for row in trend_qs.filter(resolved_at__gte=start_dt, resolved_at__lt=end_dt)
+        .annotate(day=TruncDate("resolved_at"))
+        .values("day")
+        .annotate(c=Count("id"))
+        .order_by()
+        if row["day"]
+    }
     trend = []
-    for i in range(days_span):
-        day = (start + timedelta(days=i)).strftime("%Y-%m-%d")
+    for i in range(span_days):
+        day = (start_date + timedelta(days=i)).isoformat()
         trend.append({"date": day, "created": created_by_day.get(day, 0), "resolved": resolved_by_day.get(day, 0)})
 
     by_category = [
@@ -147,40 +236,72 @@ def compute_dashboard(request):
         {"department": (row["requester__department__name"] or "Sans département"), "count": row["c"]}
         for row in qs.values("requester__department__name").annotate(c=Count("id")).order_by("-c")[:10]
     ]
-    by_agent = []
-    for row in qs.exclude(assignee__isnull=True).values(
-        "assignee__id", "assignee__first_name", "assignee__last_name", "assignee__email"
-    ).annotate(c=Count("id")).order_by("-c")[:12]:
-        name = f"{row['assignee__first_name']} {row['assignee__last_name']}".strip() or row["assignee__email"]
-        agent_qs = qs.filter(assignee_id=row["assignee__id"])
-        by_agent.append({
-            "agent_id": row["assignee__id"],
-            "agent": name,
-            "count": row["c"],
-            "open": agent_qs.filter(status__in=OPEN_STATUSES).count(),
-            "resolved": agent_qs.filter(status__in=RESOLVED_STATUSES).count(),
-        })
+
+    agent_rows = (
+        qs.filter(assignee__isnull=False)
+        .values("assignee_id", "assignee__first_name", "assignee__last_name", "assignee__email")
+        .annotate(
+            total=Count("id"),
+            open=Count("id", filter=open_q),
+            resolved=Count("id", filter=Q(status__in=RESOLVED_STATUSES)),
+        )
+        .order_by("-total")[:12]
+    )
+    by_agent = [
+        {
+            "agent_id": row["assignee_id"],
+            "agent": (
+                f"{row['assignee__first_name']} {row['assignee__last_name']}".strip() or row["assignee__email"]
+            ),
+            "count": row["total"],
+            "open": row["open"],
+            "resolved": row["resolved"],
+        }
+        for row in agent_rows
+    ]
+
+    team_stats = {
+        row["team_id"]: row
+        for row in qs.filter(team__isnull=False)
+        .values("team_id")
+        .annotate(
+            open=Count("id", filter=open_q),
+            resolved=Count("id", filter=Q(status__in=RESOLVED_STATUSES)),
+            overdue=Count("id", filter=overdue_q),
+        )
+        .order_by()
+    }
     team_workload = []
-    for team in Team.objects.filter(is_active=True):
-        team_qs = qs.filter(team=team)
+    for team in Team.objects.filter(is_active=True).only("id", "name"):
+        stats = team_stats.get(team.id, {})
         team_workload.append({
             "team_id": team.id,
             "team": team.name,
-            "open": team_qs.filter(status__in=OPEN_STATUSES).count(),
-            "resolved": team_qs.filter(status__in=RESOLVED_STATUSES).count(),
-            "overdue": team_qs.filter(
-                Q(resolution_breached=True) | Q(resolution_due_at__lt=now, resolved_at__isnull=True, status__in=OPEN_STATUSES)
-            ).count(),
+            "open": stats.get("open", 0),
+            "resolved": stats.get("resolved", 0),
+            "overdue": stats.get("overdue", 0),
         })
+
+    prio_stats = {
+        row["priority"]: row
+        for row in qs.filter(status__in=RESOLVED_STATUSES, sla_policy__isnull=False)
+        .values("priority")
+        .annotate(total=Count("id"), met=Count("id", filter=Q(resolution_breached=False)))
+        .order_by()
+    }
     sla_by_priority = []
     for priority in ["low", "normal", "high", "critical"]:
-        p_qs = resolved_qs.filter(priority=priority, sla_policy__isnull=False)
-        p_total = p_qs.count()
-        p_met = p_qs.filter(resolution_breached=False).count()
+        stats = prio_stats.get(priority)
+        p_total = stats["total"] if stats else 0
+        p_met = stats["met"] if stats else 0
         sla_by_priority.append({
-            "priority": priority, "total": p_total, "met": p_met,
+            "priority": priority,
+            "total": p_total,
+            "met": p_met,
             "compliance": round(p_met * 100 / p_total, 1) if p_total else None,
         })
+
+    status_order = ["new", "qualification", "open", "assigned", "in_progress", "pending", "resolved", "closed"]
 
     return {
         "generated_at": now.isoformat(),
@@ -188,7 +309,7 @@ def compute_dashboard(request):
         "kpis": kpis,
         "charts": {
             "trend": trend,
-            "by_status": [{"status": k, "count": v} for k, v in by_status.items()],
+            "by_status": [{"status": k, "count": by_status.get(k, 0)} for k in status_order],
             "by_priority": [{"priority": p, "count": by_priority.get(p, 0)} for p in ["low", "normal", "high", "critical"]],
             "by_type": [{"type": k, "count": v} for k, v in by_type.items()],
             "by_category": by_category,
@@ -221,7 +342,7 @@ def export_view(request):
         return Response({"detail": "Permission refusée."}, status=403)
     fmt = request.query_params.get("export", "csv").lower()
     data = compute_dashboard(request)
-    qs, _ = _parse_filters(request)
+    qs, _, _, _ = _parse_filters(request)
     tickets = list(
         qs.select_related("category", "requester", "assignee", "team", "category__parent").order_by("-created_at")[:2000]
     )

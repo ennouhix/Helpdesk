@@ -13,7 +13,7 @@ Navigateur ──HTTPS──> Nginx ──/──> React SPA (build statique)
 - **Django 5 + DRF** : ORM sûr (anti-injection SQL), admin, validation, écosystème mature.
 - **JWT (SimpleJWT)** : auth stateless adaptée SPA + API, rotation des jetons, blacklist.
 - **PostgreSQL 16** : intégrité relationnelle, index, `JSONField` natif pour métadonnées IA.
-- **Redis + Celery** : tâches planifiées (détection SLA, alertes email) hors requête HTTP.
+- **Redis + Celery** : tâches planifiées (détection SLA, alertes email, alertes échéances du parc, relève IMAP de la boîte email entrante) hors requête HTTP.
 - **React 18 + TypeScript + Vite** : typage, build rapide, HMR.
 - **Tailwind CSS + composants type Shadcn UI** (Radix-free, CVA) : design cohérent sans surcharge.
 - **TanStack Query** : cache serveur, invalidation après mutation.
@@ -25,13 +25,15 @@ Navigateur ──HTTPS──> Nginx ──/──> React SPA (build statique)
 | App | Responsabilités |
 |-----|-----------------|
 | `accounts` | User(email), Role, Team, TeamMembership, Skill, AgentProfile, auth JWT, reset password |
-| `tickets` | Category, Ticket, Comment, Attachment, History, Relation, CSAT, workflow, services |
+| `tickets` | Category, Ticket, Comment, Attachment, History, Relation, CSAT, workflow, services, demande de service, email entrant (InboundEmailConfig, InboundEmail, webhook, relève IMAP Celery) |
+| `catalog` | ServiceCategory, Service, ServiceField, formulaires dynamiques, approbation |
+| `assets` | Asset (CMDB : criticité, fournisseur, cycle de vie), AssetRelation (dépendances sans cycle), AssetAssignment, AssetHistory, analyse d'impact, alertes licences/garanties (Celery beat) |
 | `sla` | SLAPolicy, Calendar, Holiday, calcul des échéances, tâche de balayage |
 | `problems` | Problem, KnownError, lien incidents, récurrence |
 | `changes` | ChangeRequest, Approbation, tâche CAB |
 | `knowledge` | Article, catégorie KB, tags, feedback |
 | `assets` | Asset (matériel/logiciel), affectation, historique |
-| `notifications` | Notification in-app, email Celery |
+| `notifications` | Notification in-app, email Celery, préférences par utilisateur |
 | `audit` | Journal d'actions (middleware + service) |
 | `ai` | Moteur de suggestions (lexique + similarité TF-IDF cosinus), assistant, résumé, sentiment |
 | `reports` | Agrégats dashboard, exports CSV/Excel/PDF |
@@ -54,6 +56,7 @@ Transitions validées par `tickets/services.py:transition()`. Chaque transition 
 3. Première réponse publique d'un agent ⇒ `first_response_at`, calcul prise en charge.
 4. Passage en statut d'attente autorisé ⇒ gel du compteur ; sortie ⇒ décalage des échéances.
 5. Celery beat (`sweep_sla`) : marque `breached`, envoie une alerte avant échéance (80 %) et en cas de dépassement.
+6. Email entrant : Celery beat (`poll_inbound_email`, chaque minute) relève les messages du dossier IMAP dédié configuré (dédupliqués par Message-ID) et les transmet à `inbound_email.ingest_email` ; le même traitement est exposé par `POST /api/v1/inbound/email/` (jeton partagé). Un email avec `[TK-…]` complète le ticket, sinon un ticket `source=email` est créé et une confirmation est envoyée au demandeur.
 
 ## 3.7 IA (assistance, jamais décision)
 Moteur local sans dépendance externe : classification par mots-clés pondérés, priorité par

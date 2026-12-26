@@ -54,13 +54,23 @@ export function initials(name?: string | null) {
 }
 
 export const STATUS_LABELS: Record<string, string> = {
-  new: 'Nouveau', open: 'Ouvert', in_progress: 'En cours', pending: 'En attente', resolved: 'Résolu', closed: 'Fermé',
+  new: 'Nouveau', qualification: 'Qualification', open: 'Ouvert', assigned: 'Assigné',
+  in_progress: 'En cours', pending: 'En attente', resolved: 'Résolu', closed: 'Fermé',
+}
+export const CRITICALITY_LABELS: Record<string, string> = {
+  low: 'Faible', normal: 'Modérée', high: 'Élevée', critical: 'Critique',
 }
 export const PRIORITY_LABELS: Record<string, string> = {
   low: 'Basse', normal: 'Normale', high: 'Haute', critical: 'Critique',
 }
 export const TYPE_LABELS: Record<string, string> = {
   incident: 'Incident', request: 'Demande', problem: 'Problème', change: 'Changement',
+}
+export const APPROVAL_LABELS: Record<string, string> = {
+  none: 'Non requise', pending: "En attente d'approbation", approved: 'Approuvée', rejected: 'Refusée',
+}
+export const APPROVAL_TONES: Record<string, 'neutral' | 'amber' | 'green' | 'red'> = {
+  none: 'neutral', pending: 'amber', approved: 'green', rejected: 'red',
 }
 export const ROLE_LABELS: Record<string, string> = {
   admin: 'Super Administrateur', itsm_admin: 'Administrateur ITSM', support_manager: 'Responsable Support',
@@ -82,4 +92,7 @@ export const ASSET_TYPE_LABELS: Record<string, string> = {
 }
 export const ASSET_STATUS_LABELS: Record<string, string> = {
   in_use: 'En service', in_stock: 'En stock', maintenance: 'En maintenance', retired: 'Retiré', lost: 'Perdu',
+}
+export const ASSET_CRITICALITY_LABELS: Record<string, string> = {
+  low: 'Faible', normal: 'Normale', high: 'Haute', critical: 'Critique',
 }

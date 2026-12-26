@@ -13,6 +13,8 @@ class Notification(models.Model):
         ("resolution", "Résolution"),
         ("change", "Changement"),
         ("problem", "Problème"),
+        ("approval", "Approbation"),
+        ("asset", "Parc informatique"),
     ]
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="notifications")
     title = models.CharField(max_length=180)
@@ -28,3 +30,18 @@ class Notification(models.Model):
 
     def __str__(self):
         return f"{self.user.email}: {self.title}"
+
+
+class NotificationPreference(models.Model):
+    """Préférences de notification par utilisateur (in-app / email / types masqués)."""
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="notification_preferences"
+    )
+    email_enabled = models.BooleanField(default=True)
+    in_app_enabled = models.BooleanField(default=True)
+    muted_kinds = models.JSONField(default=list, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"Préférences notifications {self.user.email}"

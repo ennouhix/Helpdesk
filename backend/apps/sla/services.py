@@ -167,18 +167,18 @@ def sla_state(ticket, now=None):
     paused = bool(ticket.sla_paused_at)
     cal = policy.calendar or default_calendar()
 
-    def target(due):
+    def remaining(due, paused_remaining):
         if not due:
             return None
-        if paused and ticket.sla_paused_at:
-            rem = ticket.sla_paused_resolution_remaining
-            return add_business_seconds(now, rem, cal)
-        return due
+        if paused:
+            # Le temps est figé pendant la pause : on renvoie le temps ouvré restant mémorisé.
+            return int(paused_remaining or 0)
+        if due > now:
+            return business_seconds_between(now, due, cal)
+        return -business_seconds_between(due, now, cal)
 
-    res_due_effective = target(ticket.resolution_due_at)
-    resp_due_effective = target(ticket.response_due_at)
-    remaining_res = int((res_due_effective - now).total_seconds()) if res_due_effective else None
-    remaining_resp = int((resp_due_effective - now).total_seconds()) if resp_due_effective else None
+    remaining_res = remaining(ticket.resolution_due_at, ticket.sla_paused_resolution_remaining)
+    remaining_resp = remaining(ticket.response_due_at, ticket.sla_paused_response_remaining)
     resolution_met = None
     if ticket.resolved_at:
         resolution_met = not ticket.resolution_breached

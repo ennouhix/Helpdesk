@@ -12,7 +12,7 @@ from apps.accounts.models import (
 )
 from apps.tickets.models import Category
 
-OPEN_STATUSES = ["new", "open", "in_progress", "pending"]
+OPEN_STATUSES = ["new", "qualification", "open", "assigned", "in_progress", "pending"]
 
 
 class DepartmentSerializer(serializers.ModelSerializer):
@@ -175,6 +175,9 @@ class TeamSerializer(serializers.ModelSerializer):
         return len(obj.memberships.all())
 
     def get_open_tickets(self, obj):
+        annotated = getattr(obj, "open_tickets_count", None)
+        if annotated is not None:
+            return annotated
         from apps.tickets.models import Ticket
 
         return Ticket.objects.filter(team=obj, status__in=OPEN_STATUSES).count()
@@ -200,6 +203,14 @@ class AgentProfileSerializer(serializers.ModelSerializer):
         return [s.name for s in obj.user.skills.all()]
 
     def get_workload(self, obj):
+        if hasattr(obj, "_open_count"):
+            return {
+                "open": obj._open_count,
+                "in_progress": obj._in_progress_count,
+                "pending": obj._pending_count,
+                "resolved_total": obj._resolved_count,
+                "max": obj.max_open_tickets,
+            }
         from apps.tickets.models import Ticket
 
         qs = Ticket.objects.filter(assignee=obj.user)

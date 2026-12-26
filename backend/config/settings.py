@@ -32,6 +32,7 @@ INSTALLED_APPS = [
     "apps.accounts.apps.AccountsConfig",
     "apps.sla.apps.SlaConfig",
     "apps.tickets.apps.TicketsConfig",
+    "apps.catalog.apps.CatalogConfig",
     "apps.problems.apps.ProblemsConfig",
     "apps.changes.apps.ChangesConfig",
     "apps.knowledge.apps.KnowledgeConfig",
@@ -164,16 +165,54 @@ EMAIL_USE_TLS = os.environ.get("EMAIL_USE_TLS", "1") == "1"
 DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "helpdesk@example.local")
 FRONTEND_URL = os.environ.get("FRONTEND_URL", "http://localhost:5173")
 
+# Email entrant : création de tickets / commentaires depuis la boîte support.
+# Ces valeurs ne servent qu'à initialiser la configuration en base (modifiable dans Paramètres > Email entrant).
+INBOUND_EMAIL_ADDRESS = os.environ.get("INBOUND_EMAIL_ADDRESS", "support@helpdesk.local")
+INBOUND_EMAIL_IMAP_HOST = os.environ.get("INBOUND_EMAIL_IMAP_HOST", "")
+INBOUND_EMAIL_IMAP_PORT = int(os.environ.get("INBOUND_EMAIL_IMAP_PORT", "993") or 993)
+INBOUND_EMAIL_IMAP_USER = os.environ.get("INBOUND_EMAIL_IMAP_USER", "")
+INBOUND_EMAIL_IMAP_PASSWORD = os.environ.get("INBOUND_EMAIL_IMAP_PASSWORD", "")
+INBOUND_EMAIL_IMAP_SSL = os.environ.get("INBOUND_EMAIL_IMAP_SSL", "1") == "1"
+INBOUND_EMAIL_IMAP_FOLDER = os.environ.get("INBOUND_EMAIL_IMAP_FOLDER", "INBOX")
+INBOUND_EMAIL_POLLING_ENABLED = os.environ.get("INBOUND_EMAIL_POLLING_ENABLED", "1") == "1"
+INBOUND_EMAIL_ALLOWED_DOMAINS = [
+    d.strip().lower() for d in os.environ.get("INBOUND_EMAIL_ALLOWED_DOMAINS", "").split(",") if d.strip()
+]
+INBOUND_EMAIL_TOKEN = os.environ.get("INBOUND_EMAIL_TOKEN", "")
+
 # Redis / Celery
 REDIS_URL = os.environ.get("REDIS_URL", "")
 CELERY_BROKER_URL = os.environ.get("CELERY_BROKER_URL", REDIS_URL or "redis://localhost:6379/0")
 CELERY_RESULT_BACKEND = CELERY_BROKER_URL
+# Cache : Redis (base 1, isolée du broker Celery) si disponible, mémoire locale sinon
+CACHE_URL = os.environ.get("CACHE_URL") or (
+    (REDIS_URL.rsplit("/", 1)[0] + "/1") if REDIS_URL and REDIS_URL.rsplit("/", 1)[-1].isdigit() else REDIS_URL
+)
+if "pytest" in sys.argv[0] or any("pytest" in a for a in sys.argv) or not CACHE_URL:
+    CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "helpdesk-local"}}
+else:
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "LOCATION": CACHE_URL,
+            "TIMEOUT": 300,
+        }
+    }
+
 CELERY_TASK_ALWAYS_EAGER = os.environ.get("CELERY_TASK_ALWAYS_EAGER", "1") == "1"
 CELERY_TIMEZONE = TIME_ZONE
 CELERY_BEAT_SCHEDULE = {
     "sweep-sla-every-5-minutes": {
         "task": "apps.sla.tasks.sweep_sla",
         "schedule": 300.0,
+    },
+    "notify-asset-expirations-daily": {
+        "task": "apps.assets.tasks.notify_asset_expirations",
+        "schedule": 86400.0,
+    },
+    "poll-inbound-email-every-minute": {
+        "task": "apps.tickets.tasks.poll_inbound_email",
+        "schedule": 60.0,
     },
 }
 

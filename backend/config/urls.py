@@ -4,13 +4,15 @@ from django.contrib import admin
 from django.urls import include, path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 
-from apps.core.views import health
+from apps.core.views import global_search, health
 
 api_v1 = [
     path("health/", health, name="health"),
+    path("search/", global_search, name="global-search"),
     path("auth/", include("apps.accounts.urls_auth")),
     path("", include("apps.accounts.urls")),
     path("", include("apps.tickets.urls")),
+    path("", include("apps.catalog.urls")),
     path("", include("apps.sla.urls")),
     path("", include("apps.problems.urls")),
     path("", include("apps.changes.urls")),

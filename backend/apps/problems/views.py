@@ -90,23 +90,41 @@ class ProblemViewSet(viewsets.ModelViewSet):
             body.append("## Solution temporaire\n" + problem.workaround)
         if problem.permanent_fix:
             body.append("## Solution définitive\n" + problem.permanent_fix)
-        article = Article.objects.create(
-            title=f"[Erreur connue] {problem.title}",
-            summary=(problem.workaround or problem.root_cause)[:300],
-            body="\n\n".join(body),
-            category=kb_cat,
-            author=request.user,
-            is_public=bool(request.data.get("is_public", True)),
-            status="published",
-            tags=["erreur connue", problem.number.lower()],
-            problem=problem,
-        )
+        is_public = bool(request.data.get("is_public", True))
+        payload = {
+            "title": f"[Erreur connue] {problem.title}",
+            "summary": (problem.workaround or problem.root_cause)[:300],
+            "body": "\n\n".join(body),
+            "category": kb_cat,
+            "is_public": is_public,
+            "status": "published",
+            "tags": ["erreur connue", problem.number.lower()],
+        }
+        # Publication idempotente : on met à jour l'article existant au lieu d'en créer un doublon.
+        article = Article.objects.filter(problem=problem).order_by("-id").first()
+        created = article is None
+        if created:
+            article = Article.objects.create(author=request.user, problem=problem, **payload)
+        else:
+            for field, value in payload.items():
+                setattr(article, field, value)
+            article.save()
         problem.is_published = True
         if problem.status in ("identified", "investigating"):
             problem.status = "known_error"
         problem.save(update_fields=["is_published", "status", "updated_at"])
-        audit.log(request.user, "problem.published", "problem", problem.number, {"article": article.id}, client_ip(request))
-        return Response({"problem": ProblemSerializer(self.get_queryset().get(pk=problem.pk)).data, "article_id": article.id}, status=201)
+        audit.log(
+            request.user,
+            "problem.published",
+            "problem",
+            problem.number,
+            {"article": article.id, "updated": not created},
+            client_ip(request),
+        )
+        return Response(
+            {"problem": ProblemSerializer(self.get_queryset().get(pk=problem.pk)).data, "article_id": article.id},
+            status=201 if created else 200,
+        )
 
     def perform_update(self, serializer):
         problem = serializer.save()

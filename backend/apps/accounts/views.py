@@ -1,4 +1,4 @@
-from django.db import transaction
+from django.db.models import Count, Q
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -16,6 +16,7 @@ from apps.accounts.serializers import (
     DepartmentSerializer,
     SkillSerializer,
     TeamSerializer,
+    UserLightSerializer,
     UserSerializer,
     UserWriteSerializer,
 )
@@ -26,22 +27,38 @@ from apps.core.utils import client_ip
 
 class UserViewSet(viewsets.ModelViewSet):
     permission_classes = [RBACPermission]
+    # Annuaire : tout utilisateur authentifié peut lister/consulter (fiche allégée pour un demandeur).
     perm_map = {
-        "list": "ticket.view_all",  # tout utilisateur authentifié peut lister (annuaire)
-        "retrieve": "ticket.view_all",
         "create": "user.manage",
         "update": "user.manage",
         "partial_update": "user.manage",
         "destroy": "user.manage",
+        "agents": ["ticket.view_all", "agent.manage", "user.manage"],
+        "requesters": ["ticket.view_all", "user.manage", "team.manage"],
     }
-    queryset = User.objects.select_related("department").prefetch_related("skills", "team_memberships")
+    queryset = User.objects.select_related("department", "agent_profile").prefetch_related("skills", "team_memberships")
     search_fields = ["email", "first_name", "last_name", "job_title"]
     filterset_fields = ["role", "department", "is_active"]
     ordering_fields = ["email", "date_joined", "first_name"]
 
+    def _can_see_full_directory(self):
+        user = self.request.user
+        return any(
+            user_has_perm(user, code)
+            for code in ("user.manage", "ticket.view_all", "agent.manage", "team.manage")
+        )
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        if self.action in ("list", "retrieve") and not self._can_see_full_directory():
+            qs = qs.filter(is_active=True)
+        return qs
+
     def get_serializer_class(self):
         if self.action in ("create", "update", "partial_update"):
             return UserWriteSerializer
+        if self.action in ("list", "retrieve") and not self._can_see_full_directory():
+            return UserLightSerializer
         return UserSerializer
 
     def perform_create(self, serializer):
@@ -85,7 +102,11 @@ class TeamViewSet(viewsets.ModelViewSet):
         "add_member": "team.manage",
         "remove_member": "team.manage",
     }
-    queryset = Team.objects.prefetch_related("memberships__user").all()
+    queryset = Team.objects.prefetch_related("memberships__user").annotate(
+        open_tickets_count=Count(
+            "tickets", filter=Q(tickets__status__in=["new", "qualification", "open", "assigned", "in_progress", "pending"]), distinct=True
+        )
+    )
     search_fields = ["name", "description"]
 
     def perform_create(self, serializer):
@@ -131,7 +152,33 @@ class AgentProfileViewSet(viewsets.ModelViewSet):
         "partial_update": "agent.manage",
         "destroy": "agent.manage",
     }
-    queryset = AgentProfile.objects.select_related("user").prefetch_related("user__skills")
+    queryset = (
+        AgentProfile.objects.select_related("user")
+        .prefetch_related("user__skills")
+        .annotate(
+            _open_count=Count(
+                "user__assigned_tickets",
+                filter=Q(user__assigned_tickets__status__in=["new", "qualification", "open", "assigned", "in_progress", "pending"]),
+                distinct=True,
+            ),
+            _in_progress_count=Count(
+                "user__assigned_tickets",
+                filter=Q(user__assigned_tickets__status="in_progress"),
+                distinct=True,
+            ),
+            _pending_count=Count(
+                "user__assigned_tickets",
+                filter=Q(user__assigned_tickets__status="pending"),
+                distinct=True,
+            ),
+            _resolved_count=Count(
+                "user__assigned_tickets",
+                filter=Q(user__assigned_tickets__status__in=["resolved", "closed"]),
+                distinct=True,
+            ),
+        )
+        .order_by("user__email")
+    )
     filterset_fields = ["level", "availability"]
 
     @action(detail=False, methods=["patch"], url_path="me")

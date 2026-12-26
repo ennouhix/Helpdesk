@@ -3,6 +3,8 @@ from rest_framework import serializers
 from apps.accounts.models import Team, User
 from apps.accounts.serializers import UserLightSerializer
 from apps.assets.models import Asset
+from apps.catalog.models import Service
+from apps.catalog.serializers import ServiceFieldSerializer
 from apps.sla.services import sla_state
 from apps.tickets.models import (
     CSAT,
@@ -37,8 +39,9 @@ class CategorySerializer(serializers.ModelSerializer):
 def _ticket_base_fields():
     return [
         "id", "number", "title", "description", "type", "category", "subcategory",
-        "priority", "urgency", "impact", "status", "requester", "assignee", "team",
-        "problem", "change", "assets", "source", "tags", "merged_into",
+        "priority", "urgency", "impact", "criticality", "is_major", "status", "requester", "assignee", "team",
+        "problem", "change", "service", "service_data", "approval_status", "approval_note",
+        "approved_by", "approved_at", "assets", "source", "tags", "merged_into",
         "created_at", "updated_at", "first_response_at", "resolved_at", "closed_at",
         "sla_policy", "response_due_at", "resolution_due_at", "sla_paused_at", "sla_paused_seconds",
         "response_breached", "resolution_breached", "reopened_count", "satisfaction_score",
@@ -55,12 +58,15 @@ class TicketListSerializer(serializers.ModelSerializer):
     is_overdue = serializers.SerializerMethodField()
     attachment_count = serializers.SerializerMethodField()
     comment_count = serializers.SerializerMethodField()
+    requester_department = serializers.SerializerMethodField()
+    service_name = serializers.CharField(source="service.name", read_only=True, default=None)
 
     class Meta:
         model = Ticket
         fields = [
-            "id", "number", "title", "type", "priority", "status", "category_name",
-            "subcategory_name", "team_name", "requester", "assignee", "created_at",
+            "id", "number", "title", "type", "priority", "criticality", "is_major", "status", "category_name",
+            "subcategory_name", "team_name", "requester", "requester_department", "assignee", "created_at",
+            "service", "service_name", "approval_status",
             "updated_at", "response_due_at", "resolution_due_at", "sla_paused_at",
             "response_breached", "resolution_breached", "is_overdue", "tags",
             "satisfaction_score", "merged_into_number", "reopened_count",
@@ -69,6 +75,10 @@ class TicketListSerializer(serializers.ModelSerializer):
 
     def get_category_name(self, obj):
         return obj.category.full_name if obj.category else None
+
+    def get_requester_department(self, obj):
+        dept = getattr(obj.requester, "department", None) if obj.requester else None
+        return dept.name if dept else None
 
     def get_is_overdue(self, obj):
         from django.utils import timezone
@@ -80,10 +90,12 @@ class TicketListSerializer(serializers.ModelSerializer):
         return obj.resolution_due_at < timezone.now()
 
     def get_attachment_count(self, obj):
-        return getattr(obj, "_attachment_count", None) if hasattr(obj, "_attachment_count") else obj.attachments.count()
+        count = getattr(obj, "attachment_count", None)
+        return count if count is not None else obj.attachments.count()
 
     def get_comment_count(self, obj):
-        return obj.comments.count()
+        count = getattr(obj, "comment_count", None)
+        return count if count is not None else obj.comments.count()
 
 
 class CommentSerializer(serializers.ModelSerializer):
@@ -156,17 +168,34 @@ class TicketDetailSerializer(serializers.ModelSerializer):
     assets_info = serializers.SerializerMethodField()
     csat = CSATSerializer(read_only=True)
     merged_ticket_numbers = serializers.SerializerMethodField()
+    requester_department = serializers.SerializerMethodField()
+    service_name = serializers.CharField(source="service.name", read_only=True, default=None)
+    service_fields = serializers.SerializerMethodField()
+    approved_by_name = serializers.SerializerMethodField()
 
     class Meta:
         model = Ticket
         fields = _ticket_base_fields() + [
-            "requester", "assignee", "category_name", "subcategory_name", "team_name",
+            "requester", "requester_department", "assignee", "category_name", "subcategory_name", "team_name",
+            "service_name", "service_fields", "approved_by_name",
             "sla", "is_overdue", "merged_into_number", "comments", "attachments",
             "history", "relations", "assets_info", "csat", "merged_ticket_numbers",
         ]
 
     def get_category_name(self, obj):
         return obj.category.full_name if obj.category else None
+
+    def get_requester_department(self, obj):
+        dept = getattr(obj.requester, "department", None) if obj.requester else None
+        return dept.name if dept else None
+
+    def get_service_fields(self, obj):
+        if not obj.service_id:
+            return []
+        return ServiceFieldSerializer(obj.service.fields.all(), many=True).data
+
+    def get_approved_by_name(self, obj):
+        return obj.approved_by.get_full_name() if obj.approved_by else None
 
     def get_sla(self, obj):
         return sla_state(obj)
@@ -190,17 +219,21 @@ class TicketDetailSerializer(serializers.ModelSerializer):
         return user_has_perm(user, "ticket.view_all")
 
     def get_comments(self, obj):
-        qs = obj.comments.select_related("author").prefetch_related("attachments")
+        # Utilise le cache de prefetch (author et attachments préchargés)
+        comments = list(obj.comments.all())
         if not self._can_see_internal():
-            qs = qs.filter(is_internal=False)
-        return CommentSerializer(qs, many=True).data
+            comments = [c for c in comments if not c.is_internal]
+        return CommentSerializer(comments, many=True).data
 
     def get_attachments(self, obj):
-        qs = obj.attachments.select_related("uploaded_by")
+        attachments = list(obj.attachments.all())
         if not self._can_see_internal():
             # côté demandeur, uniquement les pièces jointes non rattachées à une note interne
-            qs = qs.filter(comment__isnull=True) | qs.filter(comment__is_internal=False)
-        return AttachmentSerializer(qs, many=True).data
+            attachments = [
+                a for a in attachments
+                if a.comment_id is None or (a.comment and not a.comment.is_internal)
+            ]
+        return AttachmentSerializer(attachments, many=True).data
 
     def get_relations(self, obj):
         out = RelationSerializer(obj.outgoing_relations.all(), many=True).data
@@ -211,7 +244,7 @@ class TicketDetailSerializer(serializers.ModelSerializer):
         return [{"id": a.id, "asset_tag": a.asset_tag, "name": a.name, "asset_type": a.asset_type} for a in obj.assets.all()]
 
     def get_merged_ticket_numbers(self, obj):
-        return list(obj.merged_tickets.values_list("number", flat=True))
+        return [t.number for t in obj.merged_tickets.all()]
 
 
 class TicketCreateSerializer(serializers.Serializer):
@@ -223,6 +256,9 @@ class TicketCreateSerializer(serializers.Serializer):
     priority = serializers.ChoiceField(choices=["low", "normal", "high", "critical"], required=False)
     urgency = serializers.ChoiceField(choices=["low", "normal", "high"], required=False, default="normal")
     impact = serializers.ChoiceField(choices=["low", "normal", "high"], required=False, default="normal")
+    criticality = serializers.ChoiceField(choices=["low", "normal", "high", "critical"], required=False)
+    service = serializers.PrimaryKeyRelatedField(queryset=Service.objects.filter(is_active=True), required=False, allow_null=True)
+    service_data = serializers.JSONField(required=False, default=dict)
     team = serializers.PrimaryKeyRelatedField(queryset=Team.objects.filter(is_active=True), required=False, allow_null=True)
     assignee = serializers.PrimaryKeyRelatedField(queryset=User.objects.filter(is_active=True), required=False, allow_null=True)
     assets = serializers.PrimaryKeyRelatedField(queryset=Asset.objects.all(), many=True, required=False)
@@ -237,12 +273,17 @@ class TicketCreateSerializer(serializers.Serializer):
         return value
 
     def validate_tags(self, value):
-        return [t.strip()[:40] for t in value if t.strip()][:15]
+        from apps.tickets.services import normalize_tags
+
+        return normalize_tags(value)
 
     def validate(self, attrs):
         cat, sub = attrs.get("category"), attrs.get("subcategory")
-        if sub and cat and sub.parent_id and sub.parent_id != cat.id:
-            raise serializers.ValidationError({"subcategory": "La sous-catégorie n'appartient pas à la catégorie choisie."})
-        if sub and not cat:
-            attrs["category"] = sub.parent
+        if sub:
+            if sub.parent_id is None:
+                raise serializers.ValidationError({"subcategory": "La sous-catégorie doit appartenir à une catégorie parente."})
+            if cat and sub.parent_id != cat.id:
+                raise serializers.ValidationError({"subcategory": "La sous-catégorie n'appartient pas à la catégorie choisie."})
+            if not cat:
+                attrs["category"] = sub.parent
         return attrs

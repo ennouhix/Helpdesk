@@ -1,12 +1,13 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { KeyRound, Pencil, Plus, ShieldCheck, Tags, Trash2, Building2 } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { Bell, KeyRound, Pencil, Plus, ShieldCheck, Tags, Trash2, Building2, Mail, Copy, RefreshCw, Plug } from 'lucide-react'
 import { api } from '../lib/api'
 import { useAuth } from '../lib/auth'
 import { useCategories, useDepartments } from '../lib/hooks'
 import { useToast } from '../lib/toast'
 import { Badge, Field, LoadingBlock, Modal, PageHeader, Tabs } from '../components/ui'
-import { PRIORITY_LABELS } from '../lib/utils'
+import { PRIORITY_LABELS, fmtDate } from '../lib/utils'
 
 export default function Settings() {
   const { user, hasPerm, refreshUser } = useAuth()
@@ -14,12 +15,15 @@ export default function Settings() {
   const qc = useQueryClient()
   const canCategories = hasPerm('category.manage')
   const canOrg = hasPerm('user.manage')
+  const canSettings = hasPerm('settings.manage')
 
   const tabs = [
     { key: 'profile', label: 'Mon profil' },
     { key: 'security', label: 'Sécurité' },
+    { key: 'notifications', label: 'Notifications' },
     ...(canCategories ? [{ key: 'categories', label: 'Catégories de tickets' }] : []),
     ...(canOrg ? [{ key: 'org', label: 'Départements & compétences' }] : []),
+    ...(canSettings ? [{ key: 'email', label: 'Email entrant' }] : []),
   ]
   const [tab, setTab] = useState('profile')
 
@@ -58,6 +62,53 @@ export default function Settings() {
     onSuccess: async () => { await refreshUser(); toast.success('MFA désactivée.'); setMfaDisable({ password: '', code: '' }) },
     onError: (e: any) => toast.error(e),
   })
+
+  // Préférences de notification
+  const NOTIF_KINDS: { key: string; label: string }[] = [
+    { key: 'info', label: 'Informations générales' },
+    { key: 'ticket', label: 'Tickets' },
+    { key: 'assignment', label: 'Affectations' },
+    { key: 'status', label: "Changements de statut" },
+    { key: 'comment', label: 'Commentaires' },
+    { key: 'sla', label: 'Alertes SLA & escalades' },
+    { key: 'resolution', label: 'Résolutions' },
+    { key: 'change', label: 'Changements' },
+    { key: 'problem', label: 'Problèmes' },
+    { key: 'approval', label: 'Approbations & demandes de service' },
+    { key: 'asset', label: 'Parc informatique (échéances & garanties)' },
+  ]
+  const notifPrefs = useQuery({
+    queryKey: ['notification-preferences'],
+    queryFn: () => api<any>('/notifications/preferences/'),
+  })
+  const [prefForm, setPrefForm] = useState<{ email_enabled: boolean; in_app_enabled: boolean; muted_kinds: string[] }>({
+    email_enabled: true, in_app_enabled: true, muted_kinds: [],
+  })
+  useEffect(() => {
+    if (notifPrefs.data) {
+      setPrefForm({
+        email_enabled: !!notifPrefs.data.email_enabled,
+        in_app_enabled: !!notifPrefs.data.in_app_enabled,
+        muted_kinds: notifPrefs.data.muted_kinds || [],
+      })
+    }
+  }, [notifPrefs.data])
+  const savePrefs = useMutation({
+    mutationFn: () => api('/notifications/preferences/', { method: 'PATCH', body: prefForm }),
+    onSuccess: () => {
+      toast.success('Préférences de notification enregistrées.')
+      qc.invalidateQueries({ queryKey: ['notification-preferences'] })
+    },
+    onError: (e: any) => toast.error(e),
+  })
+  const toggleMuted = (kind: string) => {
+    setPrefForm((prev) => ({
+      ...prev,
+      muted_kinds: prev.muted_kinds.includes(kind)
+        ? prev.muted_kinds.filter((k) => k !== kind)
+        : [...prev.muted_kinds, kind],
+    }))
+  }
 
   // Catégories
   const categories = useCategories()
@@ -104,6 +155,80 @@ export default function Settings() {
     onSuccess: () => { toast.success('Compétence supprimée.'); qc.invalidateQueries({ queryKey: ['skills'] }) },
     onError: (e: any) => toast.error(e),
   })
+
+  // Email entrant (création de tickets / commentaires par email)
+  const inboundCfg = useQuery({
+    queryKey: ['inbound-config'],
+    queryFn: () => api<any>('/inbound/config/'),
+    enabled: canSettings,
+  })
+  const inboundLogs = useQuery({
+    queryKey: ['inbound-emails'],
+    queryFn: () => api<any[]>('/inbound/emails/', { params: { limit: 50 } }),
+    enabled: canSettings && tab === 'email',
+  })
+  const emptyEmailForm = {
+    address: '', imap_host: '', imap_port: 993, imap_user: '', imap_password: '',
+    imap_ssl: true, imap_folder: 'INBOX', polling_enabled: true, allowed_domains: '',
+  }
+  const [emailForm, setEmailForm] = useState<any>(emptyEmailForm)
+  useEffect(() => {
+    const c = inboundCfg.data
+    if (c) {
+      setEmailForm({
+        address: c.address || '', imap_host: c.imap_host || '', imap_port: c.imap_port || 993,
+        imap_user: c.imap_user || '', imap_password: '', imap_ssl: !!c.imap_ssl,
+        imap_folder: c.imap_folder || 'INBOX', polling_enabled: !!c.polling_enabled,
+        allowed_domains: c.allowed_domains || '',
+      })
+    }
+  }, [inboundCfg.data])
+  const saveInbound = useMutation({
+    mutationFn: () => {
+      const payload: any = {
+        address: emailForm.address.trim(), imap_host: emailForm.imap_host.trim(),
+        imap_port: Number(emailForm.imap_port) || 993, imap_user: emailForm.imap_user.trim(),
+        imap_ssl: !!emailForm.imap_ssl, imap_folder: emailForm.imap_folder.trim() || 'INBOX',
+        polling_enabled: !!emailForm.polling_enabled, allowed_domains: emailForm.allowed_domains,
+      }
+      if (emailForm.imap_password) payload.imap_password = emailForm.imap_password
+      return api<any>('/inbound/config/', { method: 'PATCH', body: payload })
+    },
+    onSuccess: () => {
+      toast.success('Configuration email entrant enregistrée.')
+      setEmailForm((f: any) => ({ ...f, imap_password: '' }))
+      qc.invalidateQueries({ queryKey: ['inbound-config'] })
+    },
+    onError: (e: any) => toast.error(e),
+  })
+  const testInbound = useMutation({
+    mutationFn: () => api<any>('/inbound/config/test/', { method: 'POST', body: {} }),
+    onSuccess: (res: any) => {
+      if (res.ok) toast.success('Connexion IMAP réussie.')
+      else toast.error(res.error || 'Connexion IMAP impossible.')
+      qc.invalidateQueries({ queryKey: ['inbound-config'] })
+    },
+    onError: (e: any) => toast.error(e),
+  })
+  const regenToken = useMutation({
+    mutationFn: () => api<any>('/inbound/config/', { method: 'PATCH', body: { regenerate_token: true } }),
+    onSuccess: () => {
+      toast.success("Jeton d'entrée régénéré.")
+      qc.invalidateQueries({ queryKey: ['inbound-config'] })
+    },
+    onError: (e: any) => toast.error(e),
+  })
+  const [copied, setCopied] = useState('')
+  const copyText = async (label: string, value: string) => {
+    try {
+      await navigator.clipboard.writeText(value)
+      setCopied(label)
+      setTimeout(() => setCopied(''), 1800)
+      toast.success('Copié dans le presse-papiers.')
+    } catch {
+      toast.error('Copie impossible.')
+    }
+  }
 
   const cats = categories.data || []
   const roots = cats.filter((c: any) => !c.parent)
@@ -183,6 +308,57 @@ export default function Settings() {
         </div>
       )}
 
+      {tab === 'notifications' && (
+        <div className="grid gap-5 lg:grid-cols-3">
+          <div className="card p-5">
+            <h3 className="mb-1 flex items-center gap-1.5 text-sm font-semibold"><Bell className="h-4 w-4" /> Canaux</h3>
+            <p className="mb-4 text-xs text-zinc-500">Choisissez comment vous souhaitez être notifié.</p>
+            <div className="space-y-3">
+              <label className="flex cursor-pointer items-start gap-3 rounded-xl border p-3 transition hover:border-brand-300">
+                <input type="checkbox" className="mt-0.5 h-4 w-4 rounded border-zinc-300 text-brand-600 focus:ring-brand-500"
+                  checked={prefForm.in_app_enabled}
+                  onChange={(e) => setPrefForm({ ...prefForm, in_app_enabled: e.target.checked })} />
+                <span>
+                  <span className="block text-sm font-medium">Notifications in-app</span>
+                  <span className="block text-xs text-zinc-500">Cloche et centre de notifications.</span>
+                </span>
+              </label>
+              <label className="flex cursor-pointer items-start gap-3 rounded-xl border p-3 transition hover:border-brand-300">
+                <input type="checkbox" className="mt-0.5 h-4 w-4 rounded border-zinc-300 text-brand-600 focus:ring-brand-500"
+                  checked={prefForm.email_enabled}
+                  onChange={(e) => setPrefForm({ ...prefForm, email_enabled: e.target.checked })} />
+                <span>
+                  <span className="block text-sm font-medium">Notifications email</span>
+                  <span className="block text-xs text-zinc-500">Envoi sur {user?.email}.</span>
+                </span>
+              </label>
+            </div>
+          </div>
+          <div className="card p-5 lg:col-span-2">
+            <h3 className="mb-1 flex items-center gap-1.5 text-sm font-semibold"><Mail className="h-4 w-4" /> Types d'événements</h3>
+            <p className="mb-4 text-xs text-zinc-500">Décochez les événements que vous ne souhaitez plus recevoir (in-app et email).</p>
+            {notifPrefs.isLoading && <LoadingBlock />}
+            <div className="grid gap-2 sm:grid-cols-2">
+              {NOTIF_KINDS.map((k) => {
+                const active = !prefForm.muted_kinds.includes(k.key)
+                return (
+                  <label key={k.key} className="flex cursor-pointer items-center gap-2.5 rounded-lg border px-3 py-2 text-sm transition hover:border-brand-300">
+                    <input type="checkbox" className="h-4 w-4 rounded border-zinc-300 text-brand-600 focus:ring-brand-500"
+                      checked={active} onChange={() => toggleMuted(k.key)} />
+                    <span className={active ? '' : 'text-zinc-400 line-through'}>{k.label}</span>
+                  </label>
+                )
+              })}
+            </div>
+            <div className="mt-4 flex justify-end">
+              <button className="btn-primary btn-sm" disabled={savePrefs.isPending || notifPrefs.isLoading} onClick={() => savePrefs.mutate()}>
+                Enregistrer les préférences
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {tab === 'categories' && (
         <div>
           {categories.isLoading && <LoadingBlock />}
@@ -241,6 +417,184 @@ export default function Settings() {
               ))}
             </div>
             <p className="mt-3 text-xs text-zinc-500">Les compétences s'affectent aux agents depuis « Utilisateurs » ou l'API.</p>
+          </div>
+        </div>
+      )}
+
+      {tab === 'email' && canSettings && (
+        <div className="space-y-5">
+          <div className="card p-5">
+            <h3 className="mb-1 flex items-center gap-1.5 text-sm font-semibold"><Mail className="h-4 w-4" /> Réception des emails</h3>
+            <p className="mb-4 text-xs text-zinc-500">
+              Tout email envoyé à l'adresse ci-dessous crée automatiquement un ticket (ou ajoute un commentaire si l'objet contient
+              un numéro <span className="font-mono">[TK-…]</span>). Les réponses du demandeur sur un ticket résolu le rouvrent.
+            </p>
+            {inboundCfg.isLoading && <LoadingBlock />}
+            {inboundCfg.data && (
+              <div className="space-y-4">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="rounded-xl border bg-zinc-50/60 p-3 dark:bg-zinc-800/30">
+                    <p className="text-[11px] font-medium uppercase tracking-wide text-zinc-500">Adresse de réception</p>
+                    <p className="mt-1 flex items-center justify-between gap-2">
+                      <span className="font-mono text-sm font-semibold">{inboundCfg.data.address}</span>
+                      <button className="btn-ghost btn-sm !px-2" title="Copier l'adresse" onClick={() => copyText('address', inboundCfg.data.address)}>
+                        <Copy className="h-3.5 w-3.5" /> {copied === 'address' ? 'Copié' : ''}
+                      </button>
+                    </p>
+                  </div>
+                  <div className="rounded-xl border bg-zinc-50/60 p-3 dark:bg-zinc-800/30">
+                    <p className="text-[11px] font-medium uppercase tracking-wide text-zinc-500">État de la relève IMAP</p>
+                    <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
+                      <Badge tone={inboundCfg.data.imap_configured ? 'green' : 'amber'}>
+                        {inboundCfg.data.imap_configured ? 'IMAP configuré' : 'IMAP non configuré'}
+                      </Badge>
+                      <Badge tone={inboundCfg.data.polling_enabled ? 'green' : 'neutral'}>
+                        {inboundCfg.data.polling_enabled ? 'Relève active (chaque minute)' : 'Relève désactivée'}
+                      </Badge>
+                      {inboundCfg.data.last_polled_at && (
+                        <span className="text-zinc-500">Dernière relève : {fmtDate(inboundCfg.data.last_polled_at)}</span>
+                      )}
+                    </div>
+                    {inboundCfg.data.last_error && (
+                      <p className="mt-2 rounded-lg bg-red-50 px-2.5 py-1.5 text-xs text-red-700 dark:bg-red-950/40 dark:text-red-300">
+                        Dernière erreur : {inboundCfg.data.last_error}
+                      </p>
+                    )}
+                    <div className="mt-2 flex gap-2">
+                      <button className="btn-secondary btn-sm" disabled={testInbound.isPending} onClick={() => testInbound.mutate()}>
+                        <Plug className="h-3.5 w-3.5" /> {testInbound.isPending ? 'Test…' : 'Tester la connexion IMAP'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                <div className="rounded-xl border border-dashed p-3">
+                  <p className="text-[11px] font-medium uppercase tracking-wide text-zinc-500">Relais HTTP (webhook)</p>
+                  <p className="mt-1 text-xs text-zinc-500">
+                    Pour un relais SMTP / fournisseur d'email, envoyez le message brut vers cette URL avec l'en-tête
+                    <span className="mx-1 font-mono">X-Inbound-Token</span> (ou paramètre <span className="font-mono">?token=</span>).
+                  </p>
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <code className="flex-1 truncate rounded-lg bg-zinc-100 px-2.5 py-1.5 font-mono text-xs dark:bg-zinc-800">
+                      {window.location.origin}{inboundCfg.data.webhook_url}
+                    </code>
+                    <button className="btn-secondary btn-sm" onClick={() => copyText('url', `${window.location.origin}${inboundCfg.data.webhook_url}`)}>
+                      <Copy className="h-3.5 w-3.5" /> {copied === 'url' ? 'Copié' : 'Copier'}
+                    </button>
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <code className="flex-1 truncate rounded-lg bg-zinc-100 px-2.5 py-1.5 font-mono text-xs dark:bg-zinc-800">
+                      {inboundCfg.data.webhook_token}
+                    </code>
+                    <button className="btn-secondary btn-sm" onClick={() => copyText('token', inboundCfg.data.webhook_token)}>
+                      <Copy className="h-3.5 w-3.5" /> {copied === 'token' ? 'Copié' : 'Copier le jeton'}
+                    </button>
+                    <button
+                      className="btn-ghost btn-sm text-amber-700 dark:text-amber-400"
+                      disabled={regenToken.isPending}
+                      onClick={() => { if (confirm("Régénérer le jeton ? L'ancien jeton sera immédiatement refusé.")) regenToken.mutate() }}
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" /> Régénérer
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="card p-5">
+            <h3 className="mb-3 flex items-center gap-1.5 text-sm font-semibold"><Mail className="h-4 w-4" /> Configuration de la boîte</h3>
+            {inboundCfg.isLoading ? <LoadingBlock /> : (
+              <div className="space-y-3">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field label="Adresse de réception" hint="Ex. : support@helpdesk.com" required>
+                    <input className="input" value={emailForm.address} onChange={(e) => setEmailForm({ ...emailForm, address: e.target.value })} placeholder="support@helpdesk.com" />
+                  </Field>
+                  <Field label="Domaines expéditeurs autorisés" hint="Séparés par des virgules. Vide = tous les domaines.">
+                    <input className="input" value={emailForm.allowed_domains} onChange={(e) => setEmailForm({ ...emailForm, allowed_domains: e.target.value })} placeholder="entreprise.fr, filiale.fr" />
+                  </Field>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field label="Serveur IMAP" hint="Ex. : imap.gmail.com, outlook.office365.com">
+                    <input className="input" value={emailForm.imap_host} onChange={(e) => setEmailForm({ ...emailForm, imap_host: e.target.value })} placeholder="imap.exemple.fr" />
+                  </Field>
+                  <div className="grid grid-cols-2 gap-3">
+                    <Field label="Port IMAP">
+                      <input type="number" min={1} max={65535} className="input" value={emailForm.imap_port} onChange={(e) => setEmailForm({ ...emailForm, imap_port: e.target.value })} />
+                    </Field>
+                    <Field label="Dossier">
+                      <input className="input" value={emailForm.imap_folder} onChange={(e) => setEmailForm({ ...emailForm, imap_folder: e.target.value })} placeholder="INBOX" />
+                    </Field>
+                  </div>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field label="Utilisateur IMAP">
+                    <input className="input" value={emailForm.imap_user} onChange={(e) => setEmailForm({ ...emailForm, imap_user: e.target.value })} placeholder="support@helpdesk.com" autoComplete="off" />
+                  </Field>
+                  <Field label="Mot de passe IMAP" hint={inboundCfg.data?.imap_password_set ? 'Mot de passe enregistré. Laissez vide pour le conserver.' : 'Aucun mot de passe enregistré.'}>
+                    <input type="password" className="input" value={emailForm.imap_password} onChange={(e) => setEmailForm({ ...emailForm, imap_password: e.target.value })} placeholder={inboundCfg.data?.imap_password_set ? '••••••••' : 'Mot de passe ou mot de passe d’application'} autoComplete="new-password" />
+                  </Field>
+                </div>
+                <div className="flex flex-wrap gap-5 text-sm">
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <input type="checkbox" className="h-4 w-4 rounded border-zinc-300 text-brand-600 focus:ring-brand-500"
+                      checked={!!emailForm.imap_ssl} onChange={(e) => setEmailForm({ ...emailForm, imap_ssl: e.target.checked })} />
+                    Connexion SSL/TLS
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <input type="checkbox" className="h-4 w-4 rounded border-zinc-300 text-brand-600 focus:ring-brand-500"
+                      checked={!!emailForm.polling_enabled} onChange={(e) => setEmailForm({ ...emailForm, polling_enabled: e.target.checked })} />
+                    Relevé automatique de la boîte (toutes les minutes)
+                  </label>
+                </div>
+                <div className="flex justify-end">
+                  <button className="btn-primary btn-sm" disabled={!emailForm.address.trim() || saveInbound.isPending} onClick={() => saveInbound.mutate()}>
+                    Enregistrer la configuration
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="card overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3">
+              <div>
+                <h3 className="text-sm font-semibold">Emails entrants récents</h3>
+                <p className="text-xs text-zinc-500">Journal des 50 derniers messages traités (créations de tickets, commentaires, ignorés).</p>
+              </div>
+              <button className="btn-secondary btn-sm" onClick={() => inboundLogs.refetch()} disabled={inboundLogs.isFetching}>
+                <RefreshCw className="h-3.5 w-3.5" /> Actualiser
+              </button>
+            </div>
+            {inboundLogs.isLoading && <LoadingBlock />}
+            <div className="overflow-x-auto">
+              <table className="table-base">
+                <thead><tr><th>Reçu le</th><th>Expéditeur</th><th>Objet</th><th>Action</th><th>Ticket</th><th>Détail</th></tr></thead>
+                <tbody>
+                  {(inboundLogs.data || []).map((row: any) => (
+                    <tr key={row.id}>
+                      <td className="whitespace-nowrap text-xs text-zinc-500">{fmtDate(row.created_at)}</td>
+                      <td className="text-xs">
+                        <p className="font-medium">{row.sender_name || row.sender}</p>
+                        {row.sender_name && <p className="text-zinc-500">{row.sender}</p>}
+                      </td>
+                      <td className="max-w-[240px] truncate text-xs">{row.subject || '—'}</td>
+                      <td>
+                        <Badge tone={row.action === 'ticket_created' ? 'green' : row.action === 'comment_added' ? 'brand' : row.action === 'failed' ? 'red' : 'neutral'}>
+                          {row.action_label}
+                        </Badge>
+                      </td>
+                      <td className="text-xs">
+                        {row.ticket ? <Link className="font-mono text-brand-600 hover:underline" to={`/tickets/${row.ticket.id}`}>{row.ticket.number}</Link> : <span className="text-zinc-400">—</span>}
+                      </td>
+                      <td className="max-w-[260px] truncate text-xs text-zinc-500" title={row.detail}>{row.detail || '—'}</td>
+                    </tr>
+                  ))}
+                  {(inboundLogs.data || []).length === 0 && (
+                    <tr><td colSpan={6} className="py-8 text-center text-sm text-zinc-500">Aucun email entrant traité pour le moment.</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}

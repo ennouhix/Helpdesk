@@ -24,6 +24,7 @@ const Notifications = lazy(() => import('./pages/Notifications'))
 const Users = lazy(() => import('./pages/Users'))
 const Settings = lazy(() => import('./pages/Settings'))
 const Audit = lazy(() => import('./pages/Audit'))
+const Catalog = lazy(() => import('./pages/Catalog'))
 
 function RequireAuth({ children }: { children: JSX.Element }) {
   const { user, loading } = useAuth()
@@ -70,6 +71,7 @@ export default function App() {
           <Route path="/agents" element={<RequirePerm perm={['agent.manage', 'ticket.view_all']}><Agents /></RequirePerm>} />
           <Route path="/equipes" element={<RequirePerm perm="team.manage"><Teams /></RequirePerm>} />
           <Route path="/sla" element={<RequirePerm perm="sla.manage"><Sla /></RequirePerm>} />
+          <Route path="/catalogue" element={<RequirePerm perm={['catalog.view', 'catalog.manage']}><Catalog /></RequirePerm>} />
           <Route path="/problemes" element={<RequirePerm perm={['problem.manage', 'problem.view', 'ticket.view_all', 'change.view']}><Problems /></RequirePerm>} />
           <Route path="/changements" element={<RequirePerm perm={['change.manage', 'change.view', 'ticket.view_all']}><Changes /></RequirePerm>} />
           <Route path="/connaissances" element={<Knowledge />} />

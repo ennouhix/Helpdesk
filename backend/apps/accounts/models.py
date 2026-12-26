@@ -78,7 +78,8 @@ class User(AbstractBaseUser, PermissionsMixin):
 
     @property
     def is_agent(self):
-        return self.role not in ("requester",)
+        # L'auditeur est en lecture seule : ce n'est pas un agent de support.
+        return self.role not in ("requester", "auditor")
 
     def __str__(self):
         return self.email

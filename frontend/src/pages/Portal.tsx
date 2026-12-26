@@ -1,11 +1,12 @@
 import { useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from 'react-router-dom'
-import { AlertTriangle, ArrowRight, BookOpen, Bot, CheckCircle2, LifeBuoy, Send, Star, Ticket } from 'lucide-react'
+import { AlertTriangle, ArrowRight, BookOpen, Bot, CheckCircle2, LayoutGrid, LifeBuoy, Send, Star, Ticket } from 'lucide-react'
 import { api } from '../lib/api'
 import { useAuth } from '../lib/auth'
+import { useServices } from '../lib/hooks'
 import { useToast } from '../lib/toast'
-import { EmptyState, LoadingBlock, PageHeader, PriorityBadge, StatusBadge, TypeBadge } from '../components/ui'
+import { EmptyState, Field, LoadingBlock, Modal, PageHeader, PriorityBadge, StatusBadge, TypeBadge } from '../components/ui'
 import { fmtRelative } from '../lib/utils'
 
 type Msg = { role: 'user' | 'bot'; text: string; links?: { label: string; url: string }[]; suggestions?: string[] }
@@ -21,7 +22,59 @@ export default function Portal() {
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
   const [rating, setRating] = useState<{ id: number; score: number } | null>(null)
+  const [serviceModal, setServiceModal] = useState<any>(null)
+  const [serviceTitle, setServiceTitle] = useState('')
+  const [serviceDesc, setServiceDesc] = useState('')
+  const [serviceValues, setServiceValues] = useState<Record<string, any>>({})
+  const [serviceSubmitting, setServiceSubmitting] = useState(false)
   const endRef = useRef<HTMLDivElement>(null)
+
+  const services = useServices()
+  const serviceList = services.data || []
+  const serviceGroups: Record<string, any[]> = (serviceList as any[]).reduce(
+    (acc: Record<string, any[]>, svc: any) => {
+      const key = svc.category_name || 'Autres services'
+      if (!acc[key]) acc[key] = []
+      acc[key].push(svc)
+      return acc
+    },
+    {},
+  )
+
+  const openService = (svc: any) => {
+    setServiceModal(svc)
+    setServiceTitle(svc.name)
+    setServiceDesc('')
+    setServiceValues({})
+  }
+
+  const submitServiceRequest = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!serviceModal) return
+    if (serviceTitle.trim().length < 3) { toast.toast('Le titre doit contenir au moins 3 caractères.', 'error'); return }
+    if (serviceDesc.trim().length < 5) { toast.toast('Merci de préciser votre demande (5 caractères minimum).', 'error'); return }
+    setServiceSubmitting(true)
+    try {
+      const created = await api<any>('/tickets/', {
+        method: 'POST',
+        body: {
+          title: serviceTitle.trim(),
+          description: serviceDesc.trim(),
+          type: 'request',
+          service: serviceModal.id,
+          service_data: serviceValues,
+        },
+      })
+      toast.success(serviceModal.requires_approval ? `Demande ${created.number} envoyée — en attente d'approbation.` : `Demande ${created.number} envoyée.`)
+      qc.invalidateQueries({ queryKey: ['portal-my-tickets'] })
+      qc.invalidateQueries({ queryKey: ['my-tickets'] })
+      setServiceModal(null)
+    } catch (err) {
+      toast.error(err)
+    } finally {
+      setServiceSubmitting(false)
+    }
+  }
 
   const { data: tickets, isLoading } = useQuery({
     queryKey: ['portal-my-tickets'],
@@ -74,6 +127,44 @@ export default function Portal() {
           </>
         }
       />
+
+      {serviceList.length > 0 && (
+        <div className="mb-6">
+          <div className="mb-3 flex items-center justify-between">
+            <h2 className="flex items-center gap-1.5 text-sm font-semibold"><LayoutGrid className="h-4 w-4" /> Catalogue de services</h2>
+            <span className="text-xs text-zinc-500">Choisissez un service pour formuler votre demande</span>
+          </div>
+          <div className="space-y-4">
+            {Object.entries(serviceGroups).map(([group, items]) => (
+              <div key={group}>
+                <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-zinc-400">{group}</p>
+                <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                  {items.map((svc: any) => (
+                    <button
+                      key={svc.id}
+                      type="button"
+                      onClick={() => openService(svc)}
+                      className="card flex items-start gap-3 p-4 text-left transition hover:border-brand-400 hover:shadow-card"
+                    >
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand-50 text-brand-600 dark:bg-brand-950 dark:text-brand-300">
+                        <LayoutGrid className="h-4 w-4" />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-sm font-semibold">{svc.name}</span>
+                        {svc.description && <span className="mt-0.5 line-clamp-2 block text-xs text-zinc-500">{svc.description}</span>}
+                        <span className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-400">
+                          {svc.estimated_delivery_days ? <span>Délai indicatif : {svc.estimated_delivery_days} j</span> : null}
+                          {svc.requires_approval && <span className="rounded-full bg-amber-50 px-2 py-0.5 font-medium text-amber-800 dark:bg-amber-950 dark:text-amber-300">Validation requise</span>}
+                        </span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="grid gap-5 lg:grid-cols-5">
         <div className="space-y-3 lg:col-span-3">
@@ -190,6 +281,65 @@ export default function Portal() {
           </div>
         </div>
       </div>
+      <Modal
+        open={!!serviceModal}
+        onClose={() => setServiceModal(null)}
+        title={serviceModal ? `Demande : ${serviceModal.name}` : 'Demande de service'}
+        size="lg"
+        footer={
+          <>
+            <button type="button" className="btn-secondary" onClick={() => setServiceModal(null)}>Annuler</button>
+            <button type="submit" form="service-request-form" className="btn-primary" disabled={serviceSubmitting}>
+              {serviceSubmitting ? 'Envoi…' : 'Envoyer la demande'}
+            </button>
+          </>
+        }
+      >
+        {serviceModal && (
+          <form id="service-request-form" onSubmit={submitServiceRequest} className="space-y-3">
+            {serviceModal.description && <p className="rounded-xl bg-brand-50/60 px-3 py-2 text-xs text-brand-900 dark:bg-brand-950/40 dark:text-brand-200">{serviceModal.description}</p>}
+            {serviceModal.instructions && (
+              <p className="rounded-xl border border-dashed px-3 py-2 text-xs text-zinc-600 dark:text-zinc-300"><strong>À préparer :</strong> {serviceModal.instructions}</p>
+            )}
+            {serviceModal.requires_approval && (
+              <p className="rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+                Cette demande nécessite une validation par l'encadrement avant son traitement.
+              </p>
+            )}
+            <Field label="Objet de la demande" required>
+              <input className="input" value={serviceTitle} onChange={(e) => setServiceTitle(e.target.value)} maxLength={240} required />
+            </Field>
+            <Field label="Description / précisions" required>
+              <textarea className="input min-h-[90px]" value={serviceDesc} onChange={(e) => setServiceDesc(e.target.value)} placeholder="Décrivez votre besoin précis…" required />
+            </Field>
+            {(serviceModal.fields || []).map((f: any) => (
+              <Field key={f.key} label={f.label} required={f.required} hint={f.help_text || undefined}>
+                {f.field_type === 'textarea' ? (
+                  <textarea className="input min-h-[70px]" value={serviceValues[f.key] || ''} onChange={(e) => setServiceValues((v) => ({ ...v, [f.key]: e.target.value }))} placeholder={f.placeholder || undefined} required={f.required} />
+                ) : f.field_type === 'select' ? (
+                  <select className="input" value={serviceValues[f.key] || ''} onChange={(e) => setServiceValues((v) => ({ ...v, [f.key]: e.target.value }))} required={f.required}>
+                    <option value="">— Sélectionner —</option>
+                    {(f.options || []).map((o: string) => <option key={o} value={o}>{o}</option>)}
+                  </select>
+                ) : f.field_type === 'checkbox' ? (
+                  <label className="flex cursor-pointer items-center gap-2 text-sm">
+                    <input type="checkbox" className="h-4 w-4 rounded border-zinc-300 text-brand-600" checked={!!serviceValues[f.key]} onChange={(e) => setServiceValues((v) => ({ ...v, [f.key]: e.target.checked }))} /> Oui
+                  </label>
+                ) : (
+                  <input
+                    className="input"
+                    type={f.field_type === 'number' ? 'number' : f.field_type === 'date' ? 'date' : f.field_type === 'email' ? 'email' : 'text'}
+                    value={serviceValues[f.key] ?? ''}
+                    onChange={(e) => setServiceValues((v) => ({ ...v, [f.key]: e.target.value }))}
+                    placeholder={f.placeholder || undefined}
+                    required={f.required}
+                  />
+                )}
+              </Field>
+            ))}
+          </form>
+        )}
+      </Modal>
     </div>
   )
 }

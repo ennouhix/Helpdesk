@@ -4,10 +4,15 @@ from django.utils import timezone
 
 from apps.audit import services as audit
 from apps.notifications.services import notify
-from apps.sla.services import sla_state
+from apps.sla.services import (
+    business_seconds_between,
+    default_calendar,
+    sla_state,
+)
 from apps.tickets.models import Ticket, TicketHistory
+from apps.tickets.services import escalate_ticket
 
-OPEN_FOR_SLA = ["new", "open", "in_progress", "pending"]
+OPEN_FOR_SLA = ["new", "qualification", "open", "assigned", "in_progress", "pending"]
 
 
 @shared_task
@@ -34,6 +39,7 @@ def sweep_sla():
             TicketHistory.objects.create(ticket=ticket, action="sla_response_breached", new_value=msg)
             if ticket.assignee:
                 notify(ticket.assignee, "SLA dépassé", msg, kind="sla", link=f"/tickets/{ticket.id}")
+            escalate_ticket(ticket, None, msg, auto=True)
         # Résolution
         if not ticket.resolved_at and not ticket.resolution_breached and ticket.resolution_due_at and ticket.resolution_due_at <= now:
             ticket.resolution_breached = True
@@ -43,19 +49,24 @@ def sweep_sla():
             TicketHistory.objects.create(ticket=ticket, action="sla_resolution_breached", new_value=msg)
             if ticket.assignee:
                 notify(ticket.assignee, "SLA dépassé", msg, kind="sla", link=f"/tickets/{ticket.id}")
+            escalate_ticket(ticket, None, msg, auto=True)
 
-        # Alerte avant échéance (seuil warn_percent)
+        # Alerte avant échéance (seuil warn_percent) : calcul en temps ouvré réel
         warn = (ticket.sla_policy.warn_percent if ticket.sla_policy else 80) / 100.0
         if not ticket.resolved_at and not ticket.resolution_breached and ticket.resolution_due_at and not ticket.sla_alerted:
-            total = (ticket.resolution_due_at - ticket.created_at).total_seconds()
-            elapsed = (now - ticket.created_at).total_seconds()
+            cal = ticket.sla_policy.calendar or default_calendar()
+            total = business_seconds_between(ticket.created_at, ticket.resolution_due_at, cal)
+            elapsed = business_seconds_between(ticket.created_at, now, cal)
             if total > 0 and elapsed >= total * warn:
                 ticket.sla_alerted = True
                 changed_fields.append("sla_alerted")
                 alerted += 1
                 msg = f"Alerte SLA : le ticket {ticket.number} approche de son échéance de résolution."
                 TicketHistory.objects.create(ticket=ticket, action="sla_warning", new_value=msg)
-                target_user = ticket.assignee or (ticket.team.memberships.first().user if ticket.team and ticket.team.memberships.exists() else None)
+                target_user = ticket.assignee
+                if not target_user and ticket.team:
+                    membership = ticket.team.memberships.filter(is_lead=True).select_related("user").first()
+                    target_user = membership.user if membership else None
                 if target_user:
                     notify(target_user, "Alerte SLA", msg, kind="sla", link=f"/tickets/{ticket.id}")
 

@@ -21,7 +21,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from apps.accounts.models import AgentProfile, Department, Skill, Team, TeamMembership, User
-from apps.assets.models import Asset, AssetAssignment, AssetHistory
+from apps.assets.models import Asset, AssetAssignment, AssetHistory, AssetRelation
 from apps.changes.models import CABMeeting, ChangeApproval, ChangeRequest
 from apps.knowledge.models import Article, KBCategory
 from apps.notifications.models import Notification
@@ -363,6 +363,7 @@ class Command(BaseCommand):
             asset, created = Asset.objects.get_or_create(asset_tag=tag, defaults={
                 "name": name, "asset_type": atype, "manufacturer": maker, "model": model,
                 "serial_number": serial, "status": status, "location": loc, "assigned_to": user,
+                "vendor": maker, "criticality": "critical" if atype in ("server", "network") else "normal",
                 "department": departments.get(dept) if dept else None,
                 "purchase_date": date(year - 1, 3, 15) + timedelta(days=idx * 20),
                 "warranty_end": date(year + 1, 3, 15) + timedelta(days=idx * 20),
@@ -378,6 +379,19 @@ class Command(BaseCommand):
                     AssetAssignment.objects.create(asset=asset, user=user, note="Affectation initiale")
                     AssetHistory.objects.create(asset=asset, actor=admin, action="assigned", note=f"Affecté à {user.get_full_name()}")
             assets.append(asset)
+        # dépendances CMDB de démonstration
+        by_tag = {a.asset_tag: a for a in assets}
+        for source, target, rtype, note in [
+            ("SRV-FILES-01", "SW-CORE-01", "depends_on", "Réseau cœur du datacenter"),
+            ("SRV-ERP-01", "SW-CORE-01", "depends_on", "Réseau cœur du datacenter"),
+            ("SW-CORE-01", "FW-EDGE-01", "connects_to", "Passerelle de sortie"),
+            ("LIC-M365", "SRV-ERP-01", "runs_on", "Intégration annuaire"),
+        ]:
+            if source in by_tag and target in by_tag:
+                AssetRelation.objects.get_or_create(
+                    asset=by_tag[source], related_asset=by_tag[target], relation_type=rtype,
+                    defaults={"note": note, "created_by": admin},
+                )
         # liens actifs <-> tickets
         tickets[8].assets.add(assets[3])   # écran noir -> PC David
         tickets[5].assets.add(assets[5])   # imprimante -> IMP-2E-01
